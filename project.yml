@@ -1,7 +1,7 @@
-# Dinh nghia project cho XcodeGen (CI se chay `xcodegen generate` de tao XeDash.xcodeproj).
-name: XeDash
+# Dinh nghia project cho XcodeGen (CI se chay `xcodegen generate` de tao TTSDash.xcodeproj).
+name: TTSDash
 options:
-  bundleIdPrefix: vn.xedash
+  bundleIdPrefix: vn.ttsdash
   deploymentTarget:
     iOS: "17.0"
 settings:
@@ -10,19 +10,19 @@ settings:
     MARKETING_VERSION: "0.2"
     CURRENT_PROJECT_VERSION: "1"
 targets:
-  XeDash:
+  TTSDash:
     type: application
     platform: iOS
     sources:
-      - XeDash
+      - TTSDash
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: vn.xedash.nav
+        PRODUCT_BUNDLE_IDENTIFIER: vn.ttsdash.nav
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: "Xe Dash"
+        INFOPLIST_KEY_CFBundleDisplayName: "TTS Dash"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
-        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "Xe Dash dùng vị trí để dẫn đường và gửi chỉ dẫn sang màn hình trên xe."
-        INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription: "Xe Dash dùng vị trí để dẫn đường và gửi chỉ dẫn sang màn hình trên xe."
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "TTS Dash dùng vị trí để dẫn đường và gửi chỉ dẫn sang màn hình trên xe."
+        INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription: "TTS Dash dùng vị trí để dẫn đường và gửi chỉ dẫn sang màn hình trên xe."

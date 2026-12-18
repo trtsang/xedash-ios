@@ -18,14 +18,14 @@ jobs:
       - name: Cai XcodeGen
         run: brew install xcodegen
 
-      - name: Tao XeDash.xcodeproj
+      - name: Tao TTSDash.xcodeproj
         run: xcodegen generate
 
       - name: Build (chua ky)
         run: |
           xcodebuild \
-            -project XeDash.xcodeproj \
-            -scheme XeDash \
+            -project TTSDash.xcodeproj \
+            -scheme TTSDash \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
@@ -39,12 +39,12 @@ jobs:
       - name: Dong goi IPA
         run: |
           mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/XeDash.app Payload/
-          zip -qry XeDash.ipa Payload
-          ls -la XeDash.ipa
+          cp -R build/Build/Products/Release-iphoneos/TTSDash.app Payload/
+          zip -qry TTSDash.ipa Payload
+          ls -la TTSDash.ipa
 
       - uses: actions/upload-artifact@v4
         with:
-          name: XeDash-ipa-${{ matrix.os }}
-          path: XeDash.ipa
+          name: TTSDash-ipa-${{ matrix.os }}
+          path: TTSDash.ipa
           if-no-files-found: error

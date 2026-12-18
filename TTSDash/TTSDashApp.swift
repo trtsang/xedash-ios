@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct XeDashApp: App {
+struct TTSDashApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()

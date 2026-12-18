@@ -134,7 +134,7 @@ struct ContentView: View {
     private var bottomPanel: some View {
         VStack(spacing: 10) {
             if loc.status == .denied || loc.status == .restricted {
-                Text("Chưa cấp quyền vị trí. Vào Cài đặt > Xe Dash > Vị trí để bật.")
+                Text("Chưa cấp quyền vị trí. Vào Cài đặt > TTS Dash > Vị trí để bật.")
                     .font(.footnote).foregroundStyle(.red)
             }
             if !nav.message.isEmpty {
