@@ -11,6 +11,8 @@ sealed class MainForm : Form
 {
     readonly WebView2 _wv = new() { Dock = DockStyle.Fill };
     readonly BleBoard _ble = new();
+    readonly WifiBoard _wifi = new();
+    string _wifiText = "";
     bool _ready;
     string _status = "starting", _statusText = "Đang khởi động Bluetooth...";
 
@@ -66,6 +68,11 @@ sealed class MainForm : Form
             PushState();
         };
 
+        _wifi.NavPacket += b => Post(new { type = "packet", hex = Convert.ToHexString(b) });
+        _wifi.Log += s => Post(new { type = "log", text = s });
+        _wifi.Status += t => { _wifiText = t; PushState(); };
+        _wifi.Start();
+
         _wv.NavigateToString(LoadHtml());
         await _ble.StartAsync();
     }
@@ -77,7 +84,8 @@ sealed class MainForm : Form
         return r.ReadToEnd();
     }
 
-    void PushState() => Post(new { type = "state", status = _status, text = _statusText, password = _ble.Password, theme = _ble.Theme });
+    void PushState() => Post(new { type = "state", status = _status, text = _statusText, password = _ble.Password, theme = _ble.Theme,
+        wifiText = _wifiText, ips = WifiBoard.LocalAddresses(), port = WifiBoard.Port });
 
     void Post(object o)
     {

@@ -4,6 +4,7 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var loc = LocationService()
     @EnvironmentObject private var ble: BLEManager
+    @EnvironmentObject private var wifi: WifiLink
     @StateObject private var nav = Navigator()
     @State private var query = ""
     @State private var results: [MKMapItem] = []
@@ -25,8 +26,10 @@ struct ContentView: View {
         }
         .onAppear {
             loc.onLocation = { nav.ingestReal($0) }
-            nav.onSend = { ble.sendNav($0) }
-            nav.maxWriteProvider = { ble.maxWrite }
+            nav.onSend = { d in
+                if wifi.isReady { wifi.send(d) } else { ble.sendNav(d) }
+            }
+            nav.maxWriteProvider = { wifi.isReady ? 240 : ble.maxWrite }
             loc.start()
         }
         .onChange(of: nav.followTick) { _, _ in

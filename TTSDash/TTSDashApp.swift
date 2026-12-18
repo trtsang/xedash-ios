@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct TTSDashApp: App {
     @StateObject private var ble = BLEManager()
+    @StateObject private var wifi = WifiLink()
     @State private var entered = false
     @AppStorage("appTheme") private var appTheme = 0
 
@@ -25,6 +26,7 @@ struct TTSDashApp: App {
                 }
             }
             .environmentObject(ble)
+            .environmentObject(wifi)
             .preferredColorScheme(entered ? scheme : .dark)
             .onAppear {
                 if CBManager.authorization == .allowedAlways { ble.activate() }

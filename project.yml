@@ -21,6 +21,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: "TTS Dash dùng Bluetooth để kết nối và gửi chỉ dẫn tới màn hình trên xe."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "TTS Dash kết nối tới bản giả lập board trên máy tính trong mạng Wi-Fi để thử nghiệm."
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: "TTS Dash"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES

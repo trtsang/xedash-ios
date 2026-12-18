@@ -27,6 +27,7 @@ sealed class BleBoard
     public int Theme { get; private set; }
     public bool Notify { get; private set; } = true;
 
+    public string Diag { get; private set; } = "";
     GattServiceProvider? _provider;
     readonly ConcurrentDictionary<string, bool> _authed = new();
     readonly ConcurrentDictionary<string, GattSession> _sessions = new();
@@ -83,6 +84,8 @@ sealed class BleBoard
                 return;
             }
             var note = adapter.IsPeripheralRoleSupported ? "" : " (cảnh báo: Windows báo adapter không hỗ trợ chế độ peripheral, đang thử vẫn quảng bá)";
+            Diag = $"Adapter: peripheral={adapter.IsPeripheralRoleSupported}, central={adapter.IsCentralRoleSupported}, LE={adapter.IsLowEnergySupported}, offload={adapter.IsAdvertisementOffloadSupported}";
+            Log?.Invoke(Diag);
 
             var created = await GattServiceProvider.CreateAsync(ServiceUuid);
             if (created.Error != BluetoothError.Success)
@@ -120,7 +123,7 @@ sealed class BleBoard
                 if (e.Status == GattServiceProviderAdvertisementStatus.Started)
                     Status?.Invoke("advertising", "Đang chờ iPhone kết nối. Mở app TTS Dash trên iPhone, chọn board trong danh sách." + note);
                 else if (e.Status == GattServiceProviderAdvertisementStatus.Aborted)
-                    Status?.Invoke("error", "Quảng bá BLE bị hủy (adapter không hỗ trợ?). " + e.Error);
+                    Status?.Invoke("error", "Quảng bá BLE bị hủy: card Bluetooth của máy không cho phép làm thiết bị phát (peripheral). " + Diag + ". Hãy dùng chế độ Wi-Fi bên dưới.");
             };
             _provider.StartAdvertising(new GattServiceProviderAdvertisingParameters { IsConnectable = true, IsDiscoverable = true });
             Status?.Invoke("advertising", "Đang chờ iPhone kết nối. Mở app TTS Dash trên iPhone, chọn board trong danh sách." + note);

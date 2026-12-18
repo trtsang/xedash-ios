@@ -66,7 +66,9 @@
     <details open id="blePanel" style="display:none"><summary>Kết nối iPhone qua Bluetooth (PC đóng vai board)</summary><div class="body">
       <div class="row"><span class="chip" id="bleChip">đang khởi động...</span></div>
       <div id="bleText" class="hint"></div>
-      <label><span>Mật khẩu kết nối</span><input type="text" id="blePass" maxlength="16" style="max-width:140px"><button id="blePassSet">Lưu</button></label>
+      <div class="row"><span class="chip" id="wifiChip">Wi-Fi</span><b id="wifiIps"></b></div>
+      <div id="wifiText" class="hint"></div>
+      <label><span>Mật khẩu kết nối (Bluetooth)</span><input type="text" id="blePass" maxlength="16" style="max-width:140px"><button id="blePassSet">Lưu</button></label>
       <div class="hint">Trên iPhone: mở app TTS Dash, cấp quyền Bluetooth, chọn board trong danh sách (mật khẩu mặc định 0000), vào tab "Dẫn đường", chọn địa điểm rồi bấm bắt đầu. Dữ liệu iPhone gửi sẽ hiện ngay trên màn hình bên trái. Ô BMS/GPS bên dưới vẫn là giả lập vì app chưa gửi các dữ liệu đó.</div>
     </div></details>
 
@@ -432,6 +434,9 @@ if (host){
       chip.className = 'chip ' + (m.status === 'connected' ? 'ok' : m.status === 'error' ? 'bad' : '');
       chip.textContent = m.status === 'connected' ? 'iPhone đã kết nối' : m.status === 'advertising' ? 'đang chờ iPhone' : m.status === 'error' ? 'lỗi Bluetooth' : 'đang khởi động';
       $('bleText').textContent = m.text || '';
+      $('wifiIps').textContent = (m.ips && m.ips.length) ? 'IP máy tính: ' + m.ips.join('  hoặc  ') + '  (cổng ' + m.port + ')' : 'Không thấy địa chỉ mạng';
+      $('wifiText').textContent = m.wifiText || '';
+      $('wifiChip').className = 'chip ' + ((m.wifiText || '').startsWith('iPhone đã kết nối') ? 'ok' : '');
       if (document.activeElement !== $('blePass')) $('blePass').value = m.password || '';
       if (typeof m.theme === 'number' && m.theme !== theme && ex && realCount === 0 && !window.__themeInit){ window.__themeInit = true; theme = m.theme; await boot(theme); syncInputs(); }
     } else if (m.type === 'packet' && ex){
