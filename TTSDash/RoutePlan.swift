@@ -169,6 +169,8 @@ final class RoutePlan {
 // MARK: - Ban do don gian gui cho board
 
 struct MapData {
+    var heading: Int = 0          // huong xe (do) - de board xoay la ban
+    var arrivalMinutes: Int = 0xFFFF  // gio den (phut tu 0h), 0xFFFF = khong biet
     var range: Int
     var points: [(Int, Int)]
     var maneuverIndex: Int?
@@ -184,6 +186,8 @@ struct MapData {
             d.append(contentsOf: MapData.le16(UInt16(bitPattern: Int16(clamping: x))))
             d.append(contentsOf: MapData.le16(UInt16(bitPattern: Int16(clamping: y))))
         }
+        d.append(contentsOf: MapData.le16(UInt16(clamping: ((heading % 360) + 360) % 360)))
+        d.append(contentsOf: MapData.le16(UInt16(clamping: arrivalMinutes)))
         return d
     }
 

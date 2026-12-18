@@ -90,7 +90,7 @@ final class SideRoadStore {
         let th = heading * .pi / 180
         let cs = cos(th), sn = sin(th)
         let kx = cos(c.latitude * .pi / 180) * 111_320.0
-        let xmax = range * 1.3, ymin = -60.0, ymax = range * 1.15
+        let xmax = range * 2.2, ymin = -range * 0.45, ymax = range * 1.15
 
         var runs: [(pts: [(Double, Double)], score: Double)] = []
         for way in ways {

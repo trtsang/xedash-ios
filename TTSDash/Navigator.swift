@@ -177,12 +177,18 @@ final class Navigator: ObservableObject {
             mapHeading = Geo.bearing(plan.coords[p.segment], plan.coords[p.segment + 1])
         }
         let kmh = max(0, loc.speed) * 3.6
-        var range: Double = kmh < 15 ? 150 : (kmh < 30 ? 250 : (kmh < 50 ? 400 : 600))
+        var range: Double = kmh < 15 ? 100 : (kmh < 30 ? 160 : (kmh < 50 ? 260 : 400))
         let dTurn = Double(packet?.distanceToTurn ?? 0)
         if dTurn > range && dTurn < range * 1.6 { range = dTurn * 1.1 }
         let budget = min(app40, max(4, (maxWriteProvider() - 6) / 4))
-        let md = plan.mapData(at: loc.coordinate, heading: mapHeading, along: p.along,
+        var md = plan.mapData(at: loc.coordinate, heading: mapHeading, along: p.along,
                               range: range, maxPoints: budget)
+        md.heading = Int(mapHeading.rounded())
+        if let eta = packet?.etaMin {
+            let arr = Date().addingTimeInterval(Double(eta) * 60)
+            let c = Calendar.current.dateComponents([.hour, .minute], from: arr)
+            md.arrivalMinutes = (c.hour ?? 0) * 60 + (c.minute ?? 0)
+        }
         mapData = md.points.count >= 2 ? md.encode() : nil
         mapPointCount = md.points.count
 
