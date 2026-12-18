@@ -184,7 +184,7 @@ final class Navigator: ObservableObject {
         var md = plan.mapData(at: loc.coordinate, heading: mapHeading, along: p.along,
                               range: range, maxPoints: budget)
         md.heading = Int(mapHeading.rounded())
-        if let eta = packet?.etaMin {
+        if let eta = packet?.etaMinutes {
             let arr = Date().addingTimeInterval(Double(eta) * 60)
             let c = Calendar.current.dateComponents([.hour, .minute], from: arr)
             md.arrivalMinutes = (c.hour ?? 0) * 60 + (c.minute ?? 0)
