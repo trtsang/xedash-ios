@@ -216,7 +216,7 @@ struct ContentView: View {
     private var statusLine: String {
         let speed = Int(nav.currentSpeedKmh)
         let boardText = ble.link == .ready ? "đã gửi \(nav.sentCount) gói tới board" : "chưa kết nối board (chỉ xem thử)"
-        return "Tốc độ \(speed) km/h • " + boardText + " • bản đồ \(nav.mapPointCount) điểm • đường nhánh \(nav.sideRoadCount)"
+        return "Tốc độ \(speed) km/h • " + boardText + " • bản đồ \(nav.mapPointCount) điểm • đường nhánh \(nav.sideRoadCount)" + (nav.sideStatus.isEmpty ? "" : " (lỗi tải: \(nav.sideStatus))")
     }
 
     private func distanceText(_ m: Double) -> String {

@@ -101,11 +101,42 @@ final class RoutePlan {
             while fwd < lastIdx && cumulative[fwd] - cumulative[idx] < 8 { fwd += 1 }
             let inB = Geo.bearing(pts[back], pts[idx])
             let outB = Geo.bearing(pts[idx], pts[fwd])
-            let t = Geo.turn(forDelta: Geo.angleDelta(from: inB, to: outB))
-            list.append(Maneuver(along: cumulative[idx], turn: t, street: step.instructions))
+            let geoTurn = Geo.turn(forDelta: Geo.angleDelta(from: inB, to: outB))
+            // Huong re uu tien theo loi chi dan cua MapKit (chinh xac hon hinh hoc); khong doc duoc thi dung hinh hoc.
+            let parts = RoutePlan.splitInstruction(step.instructions)
+            let t = RoutePlan.turnFromText(parts.action) ?? geoTurn
+            list.append(Maneuver(along: cumulative[idx], turn: t, street: parts.street))
         }
         list.append(Maneuver(along: cumulative.last ?? 0, turn: .arrive, street: destinationName))
         maneuvers = list
+    }
+
+    /// Tach loi chi dan (vd "Rẽ phải vào Nguyễn Huệ" / "Turn right onto Main St") thanh hanh dong + ten duong.
+    /// Khong co ten duong thi `street` rong (board se hien huong re).
+    static func splitInstruction(_ text: String) -> (action: String, street: String) {
+        let markers = [" vào ", " trên ", " theo ", " tới ", " onto ", " on ", " toward ", " towards "]
+        let lower = text.lowercased()
+        var best: (Range<String.Index>)?
+        for m in markers {
+            if let r = lower.range(of: m), best == nil || r.lowerBound < best!.lowerBound { best = r }
+        }
+        guard let r = best else { return (text, "") }
+        let action = String(text[text.startIndex..<r.lowerBound])
+        let street = String(text[r.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: " .,;:"))
+        return (action, street)
+    }
+
+    /// Doan huong re tu loi chi dan (tieng Viet / tieng Anh).
+    static func turnFromText(_ action: String) -> Turn? {
+        let t = action.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).lowercased()
+        func has(_ keys: [String]) -> Bool { keys.contains { t.contains($0) } }
+        if has(["quay dau", "u-turn", "u turn"]) { return .uTurn }
+        let left = has(["trai", "left"]), right = has(["phai", "right"])
+        let slight = has(["chech", "slight", "bear", "keep", "giu ben", "di cheo"])
+        if left && !right { return slight ? .slightLeft : .left }
+        if right && !left { return slight ? .slightRight : .right }
+        if has(["thang", "straight", "continue", "tiep tuc", "head"]) { return .straight }
+        return nil
     }
 
     /// Chieu vi tri len tuyen. `hint` la doan hien tai de tim nhanh.
@@ -171,6 +202,7 @@ final class RoutePlan {
 struct MapData {
     var heading: Int = 0          // huong xe (do) - de board xoay la ban
     var arrivalMinutes: Int = 0xFFFF  // gio den (phut tu 0h), 0xFFFF = khong biet
+    var speedKmh: Int = 0xFFFF        // toc do dien thoai do duoc (km/h), 0xFFFF = khong biet
     var range: Int
     var points: [(Int, Int)]
     var maneuverIndex: Int?
@@ -188,6 +220,7 @@ struct MapData {
         }
         d.append(contentsOf: MapData.le16(UInt16(clamping: ((heading % 360) + 360) % 360)))
         d.append(contentsOf: MapData.le16(UInt16(clamping: arrivalMinutes)))
+        d.append(contentsOf: MapData.le16(UInt16(clamping: speedKmh)))
         return d
     }
 

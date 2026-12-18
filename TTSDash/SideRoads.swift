@@ -10,7 +10,8 @@ final class SideRoadStore {
     private var loading = false
     private var lastLoad = Date.distantPast
     private var failedAt = Date.distantPast
-    private let radius = 800.0
+    private let radius = 600.0
+    private(set) var lastError = ""
 
     var count: Int { lock.lock(); defer { lock.unlock() }; return ways.count }
 
@@ -24,15 +25,17 @@ final class SideRoadStore {
         if skip { return }
         let r = radius
         Task {
-            let result = await SideRoadStore.fetch(around: c, radius: r)
+            let (result, err) = await SideRoadStore.fetch(around: c, radius: r)
             self.lock.lock()
             self.loading = false
             if let w = result {
                 self.ways = w
                 self.center = c
                 self.lastLoad = Date()
+                self.lastError = ""
             } else {
                 self.failedAt = Date()
+                self.lastError = err
             }
             self.lock.unlock()
         }
@@ -47,35 +50,48 @@ final class SideRoadStore {
         failedAt = .distantPast
     }
 
-    private static func fetch(around c: CLLocationCoordinate2D, radius: Double) async -> [[CLLocationCoordinate2D]]? {
+    private static let servers = [
+        "https://overpass-api.de/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter",
+        "https://overpass.private.coffee/api/interpreter",
+    ]
+
+    private static func fetch(around c: CLLocationCoordinate2D, radius: Double) async -> ([[CLLocationCoordinate2D]]?, String) {
         let classes = "motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link"
-        let q = "[out:json][timeout:10];way[\"highway\"~\"^(\(classes))$\"](around:\(Int(radius)),\(c.latitude),\(c.longitude));out geom 400;"
-        guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return nil }
-        var req = URLRequest(url: url, timeoutInterval: 12)
-        req.httpMethod = "POST"
-        req.setValue("TTSDash/0.4 (xe dien, man hinh phu)", forHTTPHeaderField: "User-Agent")
-        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        var allowed = CharacterSet.urlQueryAllowed
-        allowed.remove(charactersIn: "&+=;|^\"")
-        req.httpBody = ("data=" + (q.addingPercentEncoding(withAllowedCharacters: allowed) ?? q)).data(using: .utf8)
-        do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard (resp as? HTTPURLResponse)?.statusCode == 200,
-                  let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let els = root["elements"] as? [[String: Any]] else { return nil }
-            var out: [[CLLocationCoordinate2D]] = []
-            for e in els {
-                guard let g = e["geometry"] as? [[String: Double]], g.count >= 2 else { continue }
-                let pts = g.compactMap { p -> CLLocationCoordinate2D? in
-                    guard let la = p["lat"], let lo = p["lon"] else { return nil }
-                    return CLLocationCoordinate2D(latitude: la, longitude: lo)
+        let q = "[out:json][timeout:15];way[\"highway\"~\"^(\(classes))$\"](around:\(Int(radius)),\(c.latitude),\(c.longitude));out geom qt 1500;"
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        let body = ("data=" + (q.addingPercentEncoding(withAllowedCharacters: allowed) ?? q)).data(using: .utf8)
+        var lastErr = "khong co mang"
+        for server in servers {
+            guard let url = URL(string: server) else { continue }
+            var req = URLRequest(url: url, timeoutInterval: 14)
+            req.httpMethod = "POST"
+            req.setValue("TTSDash/0.5 (xe dien, man hinh phu)", forHTTPHeaderField: "User-Agent")
+            req.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.httpBody = body
+            do {
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                guard code == 200 else { lastErr = "HTTP \(code)"; continue }
+                guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let els = root["elements"] as? [[String: Any]] else { lastErr = "du lieu la"; continue }
+                var out: [[CLLocationCoordinate2D]] = []
+                for e in els {
+                    guard let g = e["geometry"] as? [[String: Double]], g.count >= 2 else { continue }
+                    let pts = g.compactMap { p -> CLLocationCoordinate2D? in
+                        guard let la = p["lat"], let lo = p["lon"] else { return nil }
+                        return CLLocationCoordinate2D(latitude: la, longitude: lo)
+                    }
+                    if pts.count >= 2 { out.append(pts) }
                 }
-                if pts.count >= 2 { out.append(pts) }
+                return (out, "")
+            } catch {
+                lastErr = error.localizedDescription
             }
-            return out
-        } catch {
-            return nil
         }
+        return (nil, lastErr)
     }
 
     // MARK: Goi 0x03

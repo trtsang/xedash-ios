@@ -19,6 +19,7 @@ final class Navigator: ObservableObject {
     @Published var followTick = 0
     @Published var mapPointCount = 0
     @Published var sideRoadCount = 0
+    @Published var sideStatus = ""
 
     /// Noi nhan goi du lieu (Phan 2 se noi vao Bluetooth).
     var onSend: ((Data) -> Void)?
@@ -177,13 +178,16 @@ final class Navigator: ObservableObject {
             mapHeading = Geo.bearing(plan.coords[p.segment], plan.coords[p.segment + 1])
         }
         let kmh = max(0, loc.speed) * 3.6
-        var range: Double = kmh < 15 ? 100 : (kmh < 30 ? 160 : (kmh < 50 ? 260 : 400))
+        let base: Double = kmh < 15 ? 70 : (kmh < 30 ? 100 : (kmh < 50 ? 150 : 230))
+        var range = base
         let dTurn = Double(packet?.distanceToTurn ?? 0)
-        if dTurn > range && dTurn < range * 1.6 { range = dTurn * 1.1 }
+        // Phong to tu dong: cho re o xa thi giu muc zoom co ban; gan toi thi thu xa dan de thay cho re, toi da 2.2 lan
+        if dTurn > range && dTurn < base * 2.2 { range = min(dTurn * 1.15, base * 2.2) }
         let budget = min(app40, max(4, (maxWriteProvider() - 6) / 4))
         var md = plan.mapData(at: loc.coordinate, heading: mapHeading, along: p.along,
                               range: range, maxPoints: budget)
         md.heading = Int(mapHeading.rounded())
+        md.speedKmh = Int(kmh.rounded())
         if let eta = packet?.etaMinutes {
             let arr = Date().addingTimeInterval(Double(eta) * 60)
             let c = Calendar.current.dateComponents([.hour, .minute], from: arr)
@@ -196,6 +200,7 @@ final class Navigator: ObservableObject {
         sideStore.ensureLoaded(near: loc.coordinate)
         sideData = sideStore.packets(at: loc.coordinate, heading: mapHeading, range: range, maxWrite: maxWriteProvider())
         sideRoadCount = sideStore.count
+        sideStatus = sideStore.lastError
     }
 
     private let app40 = 40
