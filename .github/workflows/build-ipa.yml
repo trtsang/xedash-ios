@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    paths-ignore:
+      - 'pc-board/**'
+      - '.github/workflows/build-pc.yml'
 
 jobs:
   build:

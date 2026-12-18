@@ -1,0 +1,28 @@
+name: Build PC board (exe)
+
+on:
+  push:
+    paths:
+      - 'pc-board/**'
+      - '.github/workflows/build-pc.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Publish (self-contained, single file)
+        run: >
+          dotnet publish pc-board/TTSDashBoard.csproj -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+          -o out
+      - name: List output
+        run: Get-ChildItem out | Format-Table Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TTSDashBoard-exe
+          path: out/TTSDashBoard.exe
