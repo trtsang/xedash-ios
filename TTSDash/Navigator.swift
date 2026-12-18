@@ -17,15 +17,21 @@ final class Navigator: ObservableObject {
     @Published var currentHeading: Double = 0
     @Published var currentSpeedKmh: Double = 0
     @Published var followTick = 0
+    @Published var mapPointCount = 0
 
     /// Noi nhan goi du lieu (Phan 2 se noi vao Bluetooth).
     var onSend: ((Data) -> Void)?
+    /// So byte toi da cho mot lan ghi BLE (de gioi han so diem ban do).
+    var maxWriteProvider: () -> Int = { 100 }
 
     private var hint = 0
     private var offRouteSince: Date?
     private var rerouting = false
     private var lastRerouteAt = Date.distantPast
     private var lastLocation: CLLocation?
+    private var mapHeading = 0.0
+    private var headingKnown = false
+    private var mapData: Data?
     private var sendTimer: Timer?
     private var simTimer: Timer?
     private var simDist = 0.0
@@ -67,6 +73,8 @@ final class Navigator: ObservableObject {
         offRoute = false
         offRouteSince = nil
         hint = 0
+        headingKnown = false
+        mapData = nil
         stopTimers()
         sendTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.tickSend()
@@ -132,6 +140,7 @@ final class Navigator: ObservableObject {
         let p = plan.progress(of: loc.coordinate, hint: hint)
         hint = p.segment
         packet = plan.packet(along: p.along)
+        updateMap(plan: plan, loc: loc, progress: p)
 
         // Lech tuyen > 60 m lien tuc > 4 s thi tinh lai (khong ap dung khi mo phong).
         if p.offset > 60 && !simulate {
@@ -155,6 +164,26 @@ final class Navigator: ObservableObject {
         }
     }
 
+    private func updateMap(plan: RoutePlan, loc: CLLocation, progress p: Progress) {
+        if loc.course >= 0 && loc.speed > 1.5 {
+            mapHeading = loc.course
+            headingKnown = true
+        } else if !headingKnown, p.segment + 1 < plan.coords.count {
+            mapHeading = Geo.bearing(plan.coords[p.segment], plan.coords[p.segment + 1])
+        }
+        let kmh = max(0, loc.speed) * 3.6
+        var range: Double = kmh < 15 ? 150 : (kmh < 30 ? 250 : (kmh < 50 ? 400 : 600))
+        let dTurn = Double(packet?.distanceToTurn ?? 0)
+        if dTurn > range && dTurn < range * 1.6 { range = dTurn * 1.1 }
+        let budget = min(app40, max(4, (maxWriteProvider() - 6) / 4))
+        let md = plan.mapData(at: loc.coordinate, heading: mapHeading, along: p.along,
+                              range: range, maxPoints: budget)
+        mapData = md.points.count >= 2 ? md.encode() : nil
+        mapPointCount = md.points.count
+    }
+
+    private let app40 = 40
+
     // MARK: Gui
 
     private func tickSend() {
@@ -163,5 +192,6 @@ final class Navigator: ObservableObject {
         lastSent = d
         sentCount += 1
         onSend?(d)
+        if let m = mapData { onSend?(m) }
     }
 }

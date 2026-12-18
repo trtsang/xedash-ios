@@ -26,6 +26,7 @@ struct ContentView: View {
         .onAppear {
             loc.onLocation = { nav.ingestReal($0) }
             nav.onSend = { ble.sendNav($0) }
+            nav.maxWriteProvider = { ble.maxWrite }
             loc.start()
         }
         .onChange(of: nav.followTick) { _, _ in
@@ -212,7 +213,7 @@ struct ContentView: View {
     private var statusLine: String {
         let speed = Int(nav.currentSpeedKmh)
         let boardText = ble.link == .ready ? "đã gửi \(nav.sentCount) gói tới board" : "chưa kết nối board (chỉ xem thử)"
-        return "Tốc độ \(speed) km/h • " + boardText
+        return "Tốc độ \(speed) km/h • " + boardText + " • bản đồ \(nav.mapPointCount) điểm"
     }
 
     private func distanceText(_ m: Double) -> String {

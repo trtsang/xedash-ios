@@ -246,12 +246,19 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         }
     }
 
+    /// So byte toi da mot lan ghi khong phan hoi.
+    var maxWrite: Int { peripheral?.maximumWriteValueLength(for: .withoutResponse) ?? 20 }
+
     // MARK: Gui chi duong
 
     func sendNav(_ data: Data) {
         guard link == .ready, let p = peripheral, let c = navChar else { return }
+        // Hai goi lien tiep (chi duong + ban do): neu hang doi day thi bo goi cu, goi moi se den sau 1 giay.
         if p.canSendWriteWithoutResponse {
             p.writeValue(data, for: c, type: .withoutResponse)
+        } else {
+            // Mot goi duoc ghi voi phan hoi de khong bi mat khi hang doi day.
+            p.writeValue(data, for: c, type: .withResponse)
         }
     }
 }

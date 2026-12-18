@@ -165,3 +165,114 @@ final class RoutePlan {
                          remainingMeters: Int(remaining), street: m.street)
     }
 }
+
+// MARK: - Ban do don gian gui cho board
+
+struct MapData {
+    var range: Int
+    var points: [(Int, Int)]
+    var maneuverIndex: Int?
+    var endsAtDestination: Bool
+
+    /// Goi 0x02: [02, co, tam nhin u16, so diem, chi so diem re, (x int16, y int16) * N], little-endian, don vi met.
+    func encode() -> Data {
+        var d = Data([0x02, endsAtDestination ? 1 : 0])
+        d.append(contentsOf: MapData.le16(UInt16(clamping: range)))
+        d.append(UInt8(points.count))
+        d.append(UInt8(maneuverIndex ?? 0xFF))
+        for (x, y) in points {
+            d.append(contentsOf: MapData.le16(UInt16(bitPattern: Int16(clamping: x))))
+            d.append(contentsOf: MapData.le16(UInt16(bitPattern: Int16(clamping: y))))
+        }
+        return d
+    }
+
+    private static func le16(_ v: UInt16) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8)] }
+}
+
+extension RoutePlan {
+    /// Lay doan duong phia truoc xe, doi sang toa do met (goc = xe, +y = huong xe di, +x = ben phai), rut gon con <= maxPoints diem.
+    func mapData(at c: CLLocationCoordinate2D, heading: Double, along: Double,
+                 range: Double, maxPoints: Int) -> MapData {
+        let endAlong = min(total, along + range * 1.3)
+        let nextMan = maneuvers.first(where: { $0.along > along + 3 && $0.along < endAlong && $0.turn != .arrive })
+
+        var coordsOut: [CLLocationCoordinate2D] = [c]
+        var forced = Set<Int>()
+        let start = coordinate(atDistance: along).0
+        coordsOut.append(start)
+        var lastAlong = along
+        if let first = cum.firstIndex(where: { $0 > along }) {
+            var i = first
+            while i < coords.count && cum[i] < endAlong {
+                coordsOut.append(coords[i])
+                if let m = nextMan, abs(cum[i] - m.along) < 0.01 { forced.insert(coordsOut.count - 1) }
+                lastAlong = cum[i]
+                i += 1
+            }
+        }
+        if lastAlong < endAlong - 0.5 {
+            coordsOut.append(coordinate(atDistance: endAlong).0)
+        }
+
+        // sang met cuc bo, xoay theo huong xe
+        let th = heading * .pi / 180
+        let cs = cos(th), sn = sin(th)
+        let kx = cos(c.latitude * .pi / 180) * 111_320.0
+        let local: [(Double, Double)] = coordsOut.map { p in
+            let dx = (p.longitude - c.longitude) * kx
+            let dy = (p.latitude - c.latitude) * 110_540.0
+            return (dx * cs - dy * sn, dx * sn + dy * cs)
+        }
+
+        var tol = 2.0
+        var kept = RoutePlan.simplify(local, forced: forced, tol: tol)
+        var guardCount = 0
+        while kept.count > maxPoints && guardCount < 10 {
+            tol *= 1.6
+            kept = RoutePlan.simplify(local, forced: forced, tol: tol)
+            guardCount += 1
+        }
+        if kept.count > maxPoints { kept = Array(kept.prefix(maxPoints)) }
+
+        let pts = kept.map { (Int(local[$0].0.rounded()), Int(local[$0].1.rounded())) }
+        var manIdx: Int?
+        if let f = forced.first, let k = kept.firstIndex(of: f) { manIdx = k }
+        return MapData(range: Int(range.rounded()), points: pts, maneuverIndex: manIdx,
+                       endsAtDestination: endAlong >= total - 0.5)
+    }
+
+    /// Douglas-Peucker, giu nguyen cac diem bat buoc (forced). Tra ve chi so cac diem giu lai.
+    static func simplify(_ p: [(Double, Double)], forced: Set<Int>, tol: Double) -> [Int] {
+        let n = p.count
+        guard n > 2 else { return Array(0..<n) }
+        var keep = [Bool](repeating: false, count: n)
+        keep[0] = true
+        keep[n - 1] = true
+        for f in forced where f > 0 && f < n - 1 { keep[f] = true }
+
+        func segDist(_ i: Int, _ a: Int, _ b: Int) -> Double {
+            let (ax, ay) = p[a], (bx, by) = p[b], (px, py) = p[i]
+            let vx = bx - ax, vy = by - ay
+            let len2 = vx * vx + vy * vy
+            let t = len2 > 0 ? max(0, min(1, ((px - ax) * vx + (py - ay) * vy) / len2)) : 0
+            return hypot(px - (ax + t * vx), py - (ay + t * vy))
+        }
+        func dp(_ lo: Int, _ hi: Int) {
+            guard hi - lo > 1 else { return }
+            var best = -1.0, idx = -1
+            for i in (lo + 1)..<hi {
+                let d = segDist(i, lo, hi)
+                if d > best { best = d; idx = i }
+            }
+            if best > tol, idx >= 0 {
+                keep[idx] = true
+                dp(lo, idx)
+                dp(idx, hi)
+            }
+        }
+        let anchors = (0..<n).filter { keep[$0] }
+        for k in 0..<(anchors.count - 1) { dp(anchors[k], anchors[k + 1]) }
+        return (0..<n).filter { keep[$0] }
+    }
+}
