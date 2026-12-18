@@ -18,6 +18,7 @@ final class Navigator: ObservableObject {
     @Published var currentSpeedKmh: Double = 0
     @Published var followTick = 0
     @Published var mapPointCount = 0
+    @Published var sideRoadCount = 0
 
     /// Noi nhan goi du lieu (Phan 2 se noi vao Bluetooth).
     var onSend: ((Data) -> Void)?
@@ -32,6 +33,8 @@ final class Navigator: ObservableObject {
     private var mapHeading = 0.0
     private var headingKnown = false
     private var mapData: Data?
+    private var sideData: [Data] = []
+    private let sideStore = SideRoadStore()
     private var sendTimer: Timer?
     private var simTimer: Timer?
     private var simDist = 0.0
@@ -75,6 +78,8 @@ final class Navigator: ObservableObject {
         hint = 0
         headingKnown = false
         mapData = nil
+        sideData = []
+        sideStore.reset()
         stopTimers()
         sendTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.tickSend()
@@ -180,6 +185,11 @@ final class Navigator: ObservableObject {
                               range: range, maxPoints: budget)
         mapData = md.points.count >= 2 ? md.encode() : nil
         mapPointCount = md.points.count
+
+        // Duong nhanh (OpenStreetMap): tai nen, khong chan; co du lieu thi gui kem moi giay
+        sideStore.ensureLoaded(near: loc.coordinate)
+        sideData = sideStore.packets(at: loc.coordinate, heading: mapHeading, range: range, maxWrite: maxWriteProvider())
+        sideRoadCount = sideStore.count
     }
 
     private let app40 = 40
@@ -192,6 +202,9 @@ final class Navigator: ObservableObject {
         lastSent = d
         sentCount += 1
         onSend?(d)
-        if let m = mapData { onSend?(m) }
+        if let m = mapData {
+            onSend?(m)
+            for d in sideData { onSend?(d) }
+        }
     }
 }
