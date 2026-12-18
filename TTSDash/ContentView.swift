@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
     @StateObject private var loc = LocationService()
+    @EnvironmentObject private var ble: BLEManager
     @StateObject private var nav = Navigator()
     @State private var query = ""
     @State private var results: [MKMapItem] = []
@@ -24,6 +25,7 @@ struct ContentView: View {
         }
         .onAppear {
             loc.onLocation = { nav.ingestReal($0) }
+            nav.onSend = { ble.sendNav($0) }
             loc.start()
         }
         .onChange(of: nav.followTick) { _, _ in
@@ -198,13 +200,19 @@ struct ContentView: View {
                 Text("Lệch tuyến, đang tính lại...").font(.footnote).foregroundStyle(.orange)
             }
             Divider()
-            Text("Tốc độ \(Int(nav.currentSpeedKmh)) km/h • đã gửi \(nav.sentCount) gói")
+            Text(statusLine)
                 .font(.caption2).foregroundStyle(.secondary)
             if let d = nav.lastSent {
                 Text(d.hexString).font(.system(size: 9, design: .monospaced))
                     .foregroundStyle(.secondary).lineLimit(3)
             }
         }
+    }
+
+    private var statusLine: String {
+        let speed = Int(nav.currentSpeedKmh)
+        let boardText = ble.link == .ready ? "đã gửi \(nav.sentCount) gói tới board" : "chưa kết nối board (chỉ xem thử)"
+        return "Tốc độ \(speed) km/h • " + boardText
     }
 
     private func distanceText(_ m: Double) -> String {

@@ -1,0 +1,118 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @EnvironmentObject var ble: BLEManager
+    @AppStorage("appTheme") private var appTheme = 0
+    @AppStorage("boardPassword") private var savedPassword = "0000"
+    @State private var newName = ""
+    @State private var newPassword = ""
+
+    private var connected: Bool { ble.link == .ready }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Kết nối board") {
+                    HStack {
+                        Text("Trạng thái")
+                        Spacer()
+                        Text(statusText).foregroundStyle(connected ? .green : .secondary)
+                    }
+                    if connected {
+                        Button("Ngắt kết nối") { ble.disconnect(forget: false) }
+                        Button("Quên board này", role: .destructive) { ble.disconnect(forget: true) }
+                    } else if ble.isActivated {
+                        Button("Quét và kết nối lại") { ble.startScan() }
+                    } else {
+                        Button("Cấp quyền Bluetooth") { ble.activate() }
+                    }
+                    if !ble.info.isEmpty {
+                        Text(ble.info).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+
+                Section {
+                    TextField("Tên mới (1-20 ký tự không dấu)", text: $newName)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button("Đổi tên thiết bị") {
+                        ble.setBoardName(newName.trimmingCharacters(in: .whitespaces))
+                    }
+                    .disabled(!connected || newName.trimmingCharacters(in: .whitespaces).isEmpty)
+                } header: {
+                    Text("Tên thiết bị")
+                } footer: {
+                    Text("Board sẽ tự khởi động lại và quảng bá tên mới. Cần đang kết nối.")
+                }
+
+                Section {
+                    SecureField("Mật khẩu mới (4-16 ký tự không dấu)", text: $newPassword)
+                    Button("Đổi mật khẩu kết nối") {
+                        ble.setBoardPassword(newPassword)
+                        newPassword = ""
+                    }
+                    .disabled(!connected || newPassword.isEmpty)
+                    HStack {
+                        Text("Mật khẩu app đang dùng")
+                        Spacer()
+                        SecureField("0000", text: $savedPassword)
+                            .multilineTextAlignment(.trailing)
+                            .frame(maxWidth: 140)
+                    }
+                } header: {
+                    Text("Mật khẩu kết nối")
+                } footer: {
+                    Text("Mặc định 0000. Nếu sửa ô cuối cùng thì lần kết nối sau app dùng mật khẩu đó. Hãy đổi mật khẩu mặc định.")
+                }
+
+                Section("Giao diện") {
+                    Picker("Giao diện app", selection: $appTheme) {
+                        Text("Theo hệ thống").tag(0)
+                        Text("Sáng").tag(1)
+                        Text("Tối").tag(2)
+                    }
+                    Picker("Màn hình board", selection: Binding(
+                        get: { ble.boardTheme },
+                        set: { ble.setBoardTheme($0) })) {
+                        Text("Tối").tag(0)
+                        Text("Sáng").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(!connected)
+                }
+
+                Section {
+                    Toggle("Cho phép hiện thông báo tin nhắn và cuộc gọi", isOn: Binding(
+                        get: { ble.boardNotify },
+                        set: { ble.setBoardNotify($0) }))
+                        .disabled(!connected)
+                } header: {
+                    Text("Thông báo trên màn hình board")
+                } footer: {
+                    Text("Công tắc này đã được lưu trên board. Chức năng hiện pop-up tin nhắn, Messenger, cuộc gọi và điều khiển nhạc sẽ được thêm khi dùng board thật.")
+                }
+
+                Section("Thông tin") {
+                    HStack {
+                        Text("Phiên bản")
+                        Spacer()
+                        Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("Cài đặt")
+        }
+    }
+
+    private var statusText: String {
+        switch ble.link {
+        case .ready: return "Đã kết nối \(ble.boardName)"
+        case .scanning: return "Đang quét"
+        case .connecting, .discovering: return "Đang kết nối"
+        case .authenticating: return "Đang xác thực"
+        case .wrongPassword: return "Sai mật khẩu"
+        case .idle: return "Chưa kết nối"
+        }
+    }
+}

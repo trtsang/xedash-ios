@@ -7,7 +7,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.2"
+    MARKETING_VERSION: "0.3"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   TTSDash:
@@ -19,6 +19,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: vn.ttsdash.nav
         TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: "TTS Dash dùng Bluetooth để kết nối và gửi chỉ dẫn tới màn hình trên xe."
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: "TTS Dash"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
