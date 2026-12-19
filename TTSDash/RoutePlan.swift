@@ -235,7 +235,9 @@ extension RoutePlan {
     /// Lay doan duong phia truoc xe, doi sang toa do met (goc = xe, +y = huong xe di, +x = ben phai), rut gon con <= maxPoints diem.
     func mapData(at c: CLLocationCoordinate2D, heading: Double, along: Double,
                  range: Double, maxPoints: Int) -> MapData {
-        let endAlong = min(total, along + range * 1.3)
+        // Doan tuyen can ve: du dai de phu het khung hinh, ke ca khi tuyen re ngang sau cho re
+        // (truoc day chi 1.3 lan tam nhin nen doan duong moi sau cho re bi cut ngan).
+        let endAlong = min(total, along + range * 3.6)
         let nextMan = maneuvers.first(where: { $0.along > along + 3 && $0.along < endAlong && $0.turn != .arrive })
 
         var coordsOut: [CLLocationCoordinate2D] = [c]
@@ -266,21 +268,42 @@ extension RoutePlan {
             return (dx * cs - dy * sn, dx * sn + dy * cs)
         }
 
+        // Cat doan nam ngoai khung hinh board (giu diem dau tien vuot ra ngoai de net ve ke tiep het man hinh)
+        var limit = local.count
+        let xLim = range * 2.8, yLim = range * 1.5
+        for i in 1..<local.count where abs(local[i].0) > xLim || local[i].1 > yLim {
+            limit = i + 1
+            break
+        }
+        let view = Array(local.prefix(limit))
+        forced = forced.filter { $0 < view.count }
+
         var tol = 2.0
-        var kept = RoutePlan.simplify(local, forced: forced, tol: tol)
+        var kept = RoutePlan.simplify(view, forced: forced, tol: tol)
         var guardCount = 0
-        while kept.count > maxPoints && guardCount < 10 {
-            tol *= 1.6
-            kept = RoutePlan.simplify(local, forced: forced, tol: tol)
+        while kept.count > maxPoints && guardCount < 40 {
+            tol *= 1.35
+            kept = RoutePlan.simplify(view, forced: forced, tol: tol)
             guardCount += 1
         }
-        if kept.count > maxPoints { kept = Array(kept.prefix(maxPoints)) }
+        if kept.count > maxPoints {
+            // van con thua: lay deu, luon giu diem dau, diem cuoi va diem re
+            let must = Set([kept.first!, kept.last!] + forced.filter { kept.contains($0) })
+            let extra = kept.filter { !must.contains($0) }
+            let room = max(0, maxPoints - must.count)
+            var pick = Set(must)
+            if room > 0 && !extra.isEmpty {
+                let step = Double(extra.count) / Double(room)
+                for k in 0..<room { pick.insert(extra[min(extra.count - 1, Int(Double(k) * step))]) }
+            }
+            kept = kept.filter { pick.contains($0) }
+        }
 
-        let pts = kept.map { (Int(local[$0].0.rounded()), Int(local[$0].1.rounded())) }
+        let pts = kept.map { (Int(view[$0].0.rounded()), Int(view[$0].1.rounded())) }
         var manIdx: Int?
         if let f = forced.first, let k = kept.firstIndex(of: f) { manIdx = k }
         return MapData(range: Int(range.rounded()), points: pts, maneuverIndex: manIdx,
-                       endsAtDestination: endAlong >= total - 0.5)
+                       endsAtDestination: endAlong >= total - 0.5 && limit == local.count)
     }
 
     /// Douglas-Peucker, giu nguyen cac diem bat buoc (forced). Tra ve chi so cac diem giu lai.

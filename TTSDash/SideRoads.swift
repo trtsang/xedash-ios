@@ -1,41 +1,47 @@
 import CoreLocation
 import Foundation
 
-/// Duong nhanh quanh tuyen: tai tu OpenStreetMap (Overpass API) quanh vi tri xe, luu tam trong bo nho.
-/// Co mang thi board ve them cac ngo re mo mo; mat mang thi chi ve tuyen chinh.
+/// Du lieu quanh xe tu OpenStreetMap (Overpass API): duong nhanh va ho / mat nuoc, luu tam trong bo nho.
+/// Co mang thi board ve them ngo re mo mo va ho nuoc; mat mang thi chi ve tuyen chinh.
 final class SideRoadStore {
     private let lock = NSLock()
     private var ways: [[CLLocationCoordinate2D]] = []
+    private var waters: [[CLLocationCoordinate2D]] = []
     private var center: CLLocationCoordinate2D?
     private var loading = false
     private var lastLoad = Date.distantPast
     private var failedAt = Date.distantPast
-    private let radius = 600.0
+    private let radius = 650.0
     private(set) var lastError = ""
 
     var count: Int { lock.lock(); defer { lock.unlock() }; return ways.count }
+    var waterCount: Int { lock.lock(); defer { lock.unlock() }; return waters.count }
 
-    /// Goi moi giay: tai lai khi xe di xa tam da tai > 250 m hoac sau 5 phut. Khong chan.
+    /// Goi thuong xuyen: tai lai khi xe di xa tam da tai > 150 m (de luon con it nhat ~500 m du lieu phia truoc)
+    /// hoac sau 5 phut. Khong chan. `force` bo qua dieu kien khoang cach (dung khi chon tuyen de tai truoc).
     func ensureLoaded(near c: CLLocationCoordinate2D) {
         lock.lock()
-        let skip = loading || Date().timeIntervalSince(failedAt) < 30
-            || (center.map { Geo.distance($0, c) < 250 } ?? false) && Date().timeIntervalSince(lastLoad) < 300
+        let fresh = (center.map { Geo.distance($0, c) < 150 } ?? false) && Date().timeIntervalSince(lastLoad) < 300
+        let skip = loading || Date().timeIntervalSince(failedAt) < 8 || fresh
         if !skip { loading = true }
         lock.unlock()
         if skip { return }
         let r = radius
         Task {
-            let (result, err) = await SideRoadStore.fetch(around: c, radius: r)
+            let t0 = Date()
+            let res = await SideRoadStore.fetch(around: c, radius: r)
             self.lock.lock()
             self.loading = false
-            if let w = result {
+            if let w = res.roads {
                 self.ways = w
+                self.waters = res.waters
                 self.center = c
                 self.lastLoad = Date()
                 self.lastError = ""
+                AppLog.shared.add("DUONG", "Tải OSM \(res.server): \(w.count) đường, \(res.waters.count) vùng nước, \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
             } else {
                 self.failedAt = Date()
-                self.lastError = err
+                self.lastError = res.error
             }
             self.lock.unlock()
         }
@@ -45,6 +51,7 @@ final class SideRoadStore {
         lock.lock()
         defer { lock.unlock() }
         ways = []
+        waters = []
         center = nil
         lastLoad = .distantPast
         failedAt = .distantPast
@@ -56,72 +63,153 @@ final class SideRoadStore {
         "https://overpass.private.coffee/api/interpreter",
     ]
 
-    private static func fetch(around c: CLLocationCoordinate2D, radius: Double) async -> ([[CLLocationCoordinate2D]]?, String) {
+    private struct FetchResult {
+        var roads: [[CLLocationCoordinate2D]]?
+        var waters: [[CLLocationCoordinate2D]] = []
+        var error = ""
+        var server = ""
+    }
+
+    private static func fetch(around c: CLLocationCoordinate2D, radius: Double) async -> FetchResult {
         let classes = "motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link"
-        let q = "[out:json][timeout:15];way[\"highway\"~\"^(\(classes))$\"](around:\(Int(radius)),\(c.latitude),\(c.longitude));out geom qt 1500;"
+        let a = "(around:\(Int(radius)),\(c.latitude),\(c.longitude))"
+        let q = "[out:json][timeout:12];(way[\"highway\"~\"^(\(classes))$\"]\(a);way[\"natural\"=\"water\"]\(a);way[\"landuse\"=\"reservoir\"]\(a);relation[\"natural\"=\"water\"]\(a););out geom qt 2500;"
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
         let body = ("data=" + (q.addingPercentEncoding(withAllowedCharacters: allowed) ?? q)).data(using: .utf8)
-        var lastErr = "khong co mang"
+        var res = FetchResult()
+        res.error = "khong co mang"
         for server in servers {
             guard let url = URL(string: server) else { continue }
-            var req = URLRequest(url: url, timeoutInterval: 14)
+            var req = URLRequest(url: url, timeoutInterval: 9)
             req.httpMethod = "POST"
-            req.setValue("TTSDash/0.5 (xe dien, man hinh phu)", forHTTPHeaderField: "User-Agent")
+            req.setValue("TTSDash/0.7 (xe dien, man hinh phu)", forHTTPHeaderField: "User-Agent")
             req.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             req.httpBody = body
             do {
                 let (data, resp) = try await URLSession.shared.data(for: req)
                 let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                guard code == 200 else { lastErr = "HTTP \(code)"; continue }
-                guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let els = root["elements"] as? [[String: Any]] else { lastErr = "du lieu la"; continue }
-                var out: [[CLLocationCoordinate2D]] = []
-                for e in els {
-                    guard let g = e["geometry"] as? [[String: Double]], g.count >= 2 else { continue }
-                    let pts = g.compactMap { p -> CLLocationCoordinate2D? in
-                        guard let la = p["lat"], let lo = p["lon"] else { return nil }
-                        return CLLocationCoordinate2D(latitude: la, longitude: lo)
-                    }
-                    if pts.count >= 2 { out.append(pts) }
+                guard code == 200 else {
+                    res.error = "\(URL(string: server)?.host ?? server): HTTP \(code)"
+                    AppLog.shared.add("LOI", "Overpass \(res.error)")
+                    continue
                 }
-                return (out, "")
+                guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let els = root["elements"] as? [[String: Any]] else { res.error = "du lieu la"; continue }
+                var roads: [[CLLocationCoordinate2D]] = []
+                var waters: [[CLLocationCoordinate2D]] = []
+                for e in els {
+                    let type = e["type"] as? String ?? ""
+                    let tags = e["tags"] as? [String: String] ?? [:]
+                    if type == "way", let g = e["geometry"] as? [[String: Double]] {
+                        let pts = coords(g)
+                        if tags["highway"] != nil {
+                            if pts.count >= 2 { roads.append(pts) }
+                        } else if pts.count >= 4 {
+                            waters.append(pts)   // vung nuoc dong (first == last)
+                        }
+                    } else if type == "relation", let members = e["members"] as? [[String: Any]] {
+                        var pieces: [[CLLocationCoordinate2D]] = []
+                        for m in members where (m["role"] as? String) == "outer" {
+                            if let g = m["geometry"] as? [[String: Double]] {
+                                let pts = coords(g)
+                                if pts.count >= 2 { pieces.append(pts) }
+                            }
+                        }
+                        waters.append(contentsOf: stitch(pieces))
+                    }
+                }
+                res.roads = roads
+                res.waters = waters
+                res.error = ""
+                res.server = URL(string: server)?.host ?? server
+                return res
             } catch {
-                lastErr = error.localizedDescription
+                res.error = "\(URL(string: server)?.host ?? server): \(error.localizedDescription)"
+                AppLog.shared.add("LOI", "Overpass \(res.error)")
             }
         }
-        return (nil, lastErr)
+        return res
     }
 
-    // MARK: Goi 0x03
+    private static func coords(_ g: [[String: Double]]) -> [CLLocationCoordinate2D] {
+        g.compactMap { p -> CLLocationCoordinate2D? in
+            guard let la = p["lat"], let lo = p["lon"] else { return nil }
+            return CLLocationCoordinate2D(latitude: la, longitude: lo)
+        }
+    }
 
-    /// Doi duong nhanh sang toa do met (goc = xe, +y = huong xe di, +x = ben phai), cat theo khung ban do, rut gon,
-    /// roi chia thanh cac goi 0x03: [03, co (bit0 = dau, bit1 = cuoi), so doan, (so diem, (x,y) int16 x N)...].
+    /// Noi cac doan bo ho (outer) roi nhau thanh vong kin; chi giu vong da khep kin.
+    private static func stitch(_ input: [[CLLocationCoordinate2D]]) -> [[CLLocationCoordinate2D]] {
+        func same(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Bool {
+            abs(a.latitude - b.latitude) < 1e-9 && abs(a.longitude - b.longitude) < 1e-9
+        }
+        var pool = input
+        var rings: [[CLLocationCoordinate2D]] = []
+        while var cur = pool.popLast() {
+            var guardN = 0
+            while !same(cur.first!, cur.last!) && guardN < 64 {
+                guardN += 1
+                var joined = false
+                for (i, p) in pool.enumerated() {
+                    if same(cur.last!, p.first!) { cur.append(contentsOf: p.dropFirst()); pool.remove(at: i); joined = true; break }
+                    if same(cur.last!, p.last!) { cur.append(contentsOf: p.reversed().dropFirst()); pool.remove(at: i); joined = true; break }
+                }
+                if !joined { break }
+            }
+            if cur.count >= 4 && same(cur.first!, cur.last!) { rings.append(cur) }
+        }
+        return rings
+    }
+
+    // MARK: Goi 0x03 (duong nhanh) va 0x04 (ho nuoc)
+
+    /// Cua so hien thi cua ban do tren board, theo don vi met trong he toa do xe (+y = phia truoc).
+    private static func window(_ range: Double) -> (xmax: Double, ymin: Double, ymax: Double) {
+        (range * 2.3, -range * 0.62, range * 1.2)
+    }
+
+    private func toLocal(_ way: [CLLocationCoordinate2D], c: CLLocationCoordinate2D, cs: Double, sn: Double, kx: Double) -> [(Double, Double)] {
+        way.map { p in
+            let dx = (p.longitude - c.longitude) * kx
+            let dy = (p.latitude - c.latitude) * 110_540.0
+            return (dx * cs - dy * sn, dx * sn + dy * cs)
+        }
+    }
+
+    /// Doi du lieu sang toa do met quanh xe, cat theo khung, rut gon, roi chia thanh cac goi
+    /// 0x03 (duong) va 0x04 (ho): [code, co (bit0 = dau, bit1 = cuoi), so doan, (so diem, (x,y int16) x N)...].
     func packets(at c: CLLocationCoordinate2D, heading: Double, range: Double, maxWrite: Int) -> [Data] {
         lock.lock()
         let ways = self.ways
+        let waters = self.waters
         lock.unlock()
-        guard !ways.isEmpty else { return [] }
         let th = heading * .pi / 180
         let cs = cos(th), sn = sin(th)
         let kx = cos(c.latitude * .pi / 180) * 111_320.0
-        let xmax = range * 2.2, ymin = -range * 0.45, ymax = range * 1.15
+        let w = SideRoadStore.window(range)
+        let limit = max(60, min(maxWrite, 240))
 
-        var runs: [(pts: [(Double, Double)], score: Double)] = []
+        var out: [Data] = []
+        out += SideRoadStore.chunk(code: 0x04, polys: waterPolys(waters, c: c, cs: cs, sn: sn, kx: kx, range: range, w: w), limit: limit)
+        out += SideRoadStore.chunk(code: 0x03, polys: roadPolys(ways, c: c, cs: cs, sn: sn, kx: kx, range: range, w: w), limit: limit)
+        return out
+    }
+
+    private func roadPolys(_ ways: [[CLLocationCoordinate2D]], c: CLLocationCoordinate2D, cs: Double, sn: Double, kx: Double,
+                           range: Double, w: (xmax: Double, ymin: Double, ymax: Double)) -> [[(Int, Int)]] {
+        guard !ways.isEmpty else { return [] }
+        var runs: [[(Double, Double)]] = []
         for way in ways {
-            let local = way.map { p -> (Double, Double) in
-                let dx = (p.longitude - c.longitude) * kx
-                let dy = (p.latitude - c.latitude) * 110_540.0
-                return (dx * cs - dy * sn, dx * sn + dy * cs)
-            }
+            let local = toLocal(way, c: c, cs: cs, sn: sn, kx: kx)
             var cur: [(Double, Double)] = []
             func flush() {
-                if cur.count >= 2 { runs.append((cur, 0)) }
+                if cur.count >= 2 { runs.append(cur) }
                 cur = []
             }
             for i in 1..<local.count {
-                guard let (a, b) = SideRoadStore.clip(local[i - 1], local[i], xmax: xmax, ymin: ymin, ymax: ymax) else {
+                guard let (a, b) = SideRoadStore.clip(local[i - 1], local[i], xmax: w.xmax, ymin: w.ymin, ymax: w.ymax) else {
                     flush()
                     continue
                 }
@@ -137,32 +225,72 @@ final class SideRoadStore {
         // rut gon, bo doan qua ngan, uu tien doan gan phan giua man hinh
         var items: [(pts: [(Int, Int)], score: Double)] = []
         for r in runs {
-            let idx = RoutePlan.simplify(r.pts, forced: [], tol: 3.0)
-            let pts = idx.map { (Int(r.pts[$0].0.rounded()), Int(r.pts[$0].1.rounded())) }
+            let idx = RoutePlan.simplify(r, forced: [], tol: 2.5)
+            let pts = idx.map { (Int(r[$0].0.rounded()), Int(r[$0].1.rounded())) }
             var len = 0.0
-            for k in 1..<r.pts.count { len += hypot(r.pts[k].0 - r.pts[k - 1].0, r.pts[k].1 - r.pts[k - 1].1) }
-            if len < 25 || pts.count < 2 { continue }
-            let cx = 0.0, cy = range * 0.4
-            let dmin = r.pts.map { hypot($0.0 - cx, $0.1 - cy) }.min() ?? 0
+            for k in 1..<r.count { len += hypot(r[k].0 - r[k - 1].0, r[k].1 - r[k - 1].1) }
+            if len < max(12, range * 0.12) || pts.count < 2 { continue }
+            let cy = range * 0.4
+            let dmin = r.map { hypot($0.0, $0.1 - cy) }.min() ?? 0
             items.append((pts, dmin))
         }
         items.sort { $0.score < $1.score }
-
         var chosen: [[(Int, Int)]] = []
         var total = 0
         for it in items {
             if chosen.count >= 32 { break }
-            let p = it.pts.count > 14 ? Array(it.pts.prefix(14)) : it.pts
+            var p = it.pts
+            if p.count > 16 {   // doan dai: lay deu theo chi so, giu dau va cuoi
+                let step = Double(p.count - 1) / 15.0
+                p = (0..<16).map { it.pts[min(it.pts.count - 1, Int((Double($0) * step).rounded()))] }
+            }
             if total + p.count > 200 { continue }
             chosen.append(p)
             total += p.count
         }
+        return chosen
+    }
 
-        let limit = max(60, min(maxWrite, 240))
+    private func waterPolys(_ waters: [[CLLocationCoordinate2D]], c: CLLocationCoordinate2D, cs: Double, sn: Double, kx: Double,
+                            range: Double, w: (xmax: Double, ymin: Double, ymax: Double)) -> [[(Int, Int)]] {
+        guard !waters.isEmpty else { return [] }
+        var items: [(pts: [(Int, Int)], area: Double)] = []
+        for ring in waters {
+            var local = toLocal(ring, c: c, cs: cs, sn: sn, kx: kx)
+            if let f = local.first, let l = local.last, abs(f.0 - l.0) < 0.01, abs(f.1 - l.1) < 0.01 { local.removeLast() }
+            if local.count < 3 { continue }
+            let clipped = SideRoadStore.clipPolygon(local, xmax: w.xmax, ymin: w.ymin, ymax: w.ymax)
+            if clipped.count < 3 { continue }
+            let idx = RoutePlan.simplify(clipped, forced: [], tol: max(2.5, range * 0.02))
+            let pts = idx.map { (Int(clipped[$0].0.rounded()), Int(clipped[$0].1.rounded())) }
+            if pts.count < 3 { continue }
+            var a = 0.0
+            for i in 0..<pts.count {
+                let p = pts[i], q = pts[(i + 1) % pts.count]
+                a += Double(p.0 * q.1 - q.0 * p.1)
+            }
+            let area = abs(a) / 2
+            if area < max(80, range * range * 0.004) { continue }
+            items.append((pts, area))
+        }
+        items.sort { $0.area > $1.area }
+        var chosen: [[(Int, Int)]] = []
+        var total = 0
+        for it in items {
+            if chosen.count >= 8 { break }
+            if total + it.pts.count > 160 { continue }
+            chosen.append(it.pts)
+            total += it.pts.count
+        }
+        return chosen
+    }
+
+    /// Chia danh sach doan thanh cac goi <= limit byte. Luon tra ve it nhat 1 goi (rong) de board xoa du lieu cu.
+    private static func chunk(code: UInt8, polys: [[(Int, Int)]], limit: Int) -> [Data] {
         var chunks: [[[(Int, Int)]]] = []
         var cur: [[(Int, Int)]] = []
         var size = 3
-        for p in chosen {
+        for p in polys {
             let sz = 1 + 4 * p.count
             if size + sz > limit && !cur.isEmpty {
                 chunks.append(cur)
@@ -180,7 +308,7 @@ final class SideRoadStore {
             return [UInt8(u & 0xFF), UInt8(u >> 8)]
         }
         return chunks.enumerated().map { (i, ch) in
-            var d = Data([0x03, (i == 0 ? 1 : 0) | (i == chunks.count - 1 ? 2 : 0), UInt8(ch.count)])
+            var d = Data([code, (i == 0 ? 1 : 0) | (i == chunks.count - 1 ? 2 : 0), UInt8(ch.count)])
             for p in ch {
                 d.append(UInt8(p.count))
                 for (x, y) in p {
@@ -190,6 +318,40 @@ final class SideRoadStore {
             }
             return d
         }
+    }
+
+    /// Cat da giac theo hinh chu nhat (Sutherland-Hodgman).
+    static func clipPolygon(_ poly: [(Double, Double)], xmax: Double, ymin: Double, ymax: Double) -> [(Double, Double)] {
+        func clipEdge(_ pts: [(Double, Double)], inside: ((Double, Double)) -> Bool,
+                      intersect: ((Double, Double), (Double, Double)) -> (Double, Double)) -> [(Double, Double)] {
+            var out: [(Double, Double)] = []
+            guard var prev = pts.last else { return out }
+            for cur in pts {
+                if inside(cur) {
+                    if !inside(prev) { out.append(intersect(prev, cur)) }
+                    out.append(cur)
+                } else if inside(prev) {
+                    out.append(intersect(prev, cur))
+                }
+                prev = cur
+            }
+            return out
+        }
+        func atX(_ x: Double) -> ((Double, Double), (Double, Double)) -> (Double, Double) {
+            { a, b in let t = (x - a.0) / (b.0 - a.0); return (x, a.1 + t * (b.1 - a.1)) }
+        }
+        func atY(_ y: Double) -> ((Double, Double), (Double, Double)) -> (Double, Double) {
+            { a, b in let t = (y - a.1) / (b.1 - a.1); return (a.0 + t * (b.0 - a.0), y) }
+        }
+        var p = poly
+        p = clipEdge(p, inside: { $0.0 >= -xmax }, intersect: atX(-xmax))
+        if p.isEmpty { return [] }
+        p = clipEdge(p, inside: { $0.0 <= xmax }, intersect: atX(xmax))
+        if p.isEmpty { return [] }
+        p = clipEdge(p, inside: { $0.1 >= ymin }, intersect: atY(ymin))
+        if p.isEmpty { return [] }
+        p = clipEdge(p, inside: { $0.1 <= ymax }, intersect: atY(ymax))
+        return p
     }
 
     /// Cat doan thang a-b theo hinh chu nhat (Liang-Barsky).

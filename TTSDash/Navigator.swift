@@ -41,6 +41,9 @@ final class Navigator: ObservableObject {
     private var simDist = 0.0
     private var simSpeed: Double { DevSettings.shared.simSpeedKmh / 3.6 }   // Dev mode chinh duoc
     private var sendCounter = 0
+    private var lastReal: CLLocation?
+    private var lastRealAt = Date.distantPast
+    private var lastFollow = Date.distantPast
     private var lastRangeSent = 0
 
     // MARK: Tinh tuyen
@@ -69,6 +72,7 @@ final class Navigator: ObservableObject {
             message = ""
             let log = AppLog.shared
             log.add("TUYEN", "Tới \"\(dest.name ?? "?")\": \(Int(newPlan.total)) m, \(Int(newPlan.travelTime / 60)) phút, \(newPlan.maneuvers.count) chỗ rẽ")
+            sideStore.ensureLoaded(near: start)   // tai truoc duong nhanh / ho nuoc quanh diem xuat phat
             for (i, m) in newPlan.maneuvers.enumerated() {
                 log.add("TUYEN", "#\(i + 1) +\(Int(m.along)) m  \"\(m.raw)\" → \(m.turn.label) | tên đường: \(m.street.isEmpty ? "(trống)" : m.street)")
             }
@@ -90,14 +94,13 @@ final class Navigator: ObservableObject {
         headingKnown = false
         mapData = nil
         sideData = []
-        sideStore.reset()
         stopTimers()
-        sendTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        sendTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             self?.tickSend()
         }
         if simulate {
             simDist = 0
-            simTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            simTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
                 self?.tickSim()
             }
         }
@@ -130,12 +133,28 @@ final class Navigator: ObservableObject {
 
     func ingestReal(_ loc: CLLocation) {
         guard !(isNavigating && simulate) else { return }
+        lastReal = loc
+        lastRealAt = Date()
         ingest(loc)
+    }
+
+    /// GPS chi cap nhat ~1 lan/giay: giua hai lan, suy ra vi tri tu toc do va huong de ban do muot (4 lan/giay).
+    private func predictFromLastFix() {
+        guard let r = lastReal, r.speed > 1.0, r.course >= 0 else { return }
+        let dt = min(3.0, Date().timeIntervalSince(lastRealAt))
+        guard dt > 0.15 else { return }
+        let d = r.speed * dt
+        let rad = r.course * .pi / 180
+        let lat = r.coordinate.latitude + d * cos(rad) / 110_540.0
+        let lon = r.coordinate.longitude + d * sin(rad) / (111_320.0 * cos(r.coordinate.latitude * .pi / 180))
+        ingest(CLLocation(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon), altitude: r.altitude,
+                          horizontalAccuracy: r.horizontalAccuracy, verticalAccuracy: 5,
+                          course: r.course, speed: r.speed, timestamp: Date()))
     }
 
     private func tickSim() {
         guard let plan = plan else { return }
-        simDist += simSpeed * 0.5
+        simDist += simSpeed * 0.2
         if simDist >= plan.total {
             simDist = plan.total
         }
@@ -151,7 +170,7 @@ final class Navigator: ObservableObject {
         currentCoord = loc.coordinate
         currentSpeedKmh = max(0, loc.speed) * 3.6
         if loc.course >= 0 { currentHeading = loc.course }
-        followTick += 1
+        if Date().timeIntervalSince(lastFollow) > 0.5 { lastFollow = Date(); followTick += 1 }
         guard isNavigating, let plan = plan else { return }
 
         let p = plan.progress(of: loc.coordinate, hint: hint)
@@ -207,13 +226,13 @@ final class Navigator: ObservableObject {
             md.arrivalMinutes = (c.hour ?? 0) * 60 + (c.minute ?? 0)
         }
         mapData = md.points.count >= 2 ? md.encode() : nil
-        mapPointCount = md.points.count
+        if mapPointCount != md.points.count { mapPointCount = md.points.count }
 
         // Duong nhanh (OpenStreetMap): tai nen, khong chan; co du lieu thi gui kem moi giay
         sideStore.ensureLoaded(near: loc.coordinate)
         sideData = sideStore.packets(at: loc.coordinate, heading: mapHeading, range: range, maxWrite: maxWriteProvider())
-        sideRoadCount = sideStore.count
-        sideStatus = sideStore.lastError
+        if sideRoadCount != sideStore.count { sideRoadCount = sideStore.count }
+        if sideStatus != sideStore.lastError { sideStatus = sideStore.lastError }
     }
 
     private let app40 = 40
@@ -221,14 +240,18 @@ final class Navigator: ObservableObject {
     // MARK: Gui
 
     private func tickSend() {
-        guard isNavigating, let pk = packet else { return }
-        let d = pk.encode()
-        lastSent = d
-        sentCount += 1
-        onSend?(d)
+        guard isNavigating else { return }
+        if !simulate { predictFromLastFix() }
         sendCounter += 1
-        if sendCounter % 5 == 1 {
-            AppLog.shared.add("NAV", "gửi #\(sentCount): \(pk.turn.label) \(pk.distanceToTurn) m, tốc độ \(Int(currentSpeedKmh)) km/h, bản đồ \(mapPointCount) điểm, phạm vi \(lastRangeSent) m, đường nhánh \(sideData.count) gói")
+        // Goi chi duong 0x01 moi 0.5 s; ban do + duong nhanh + ho nuoc moi 0.25 s
+        if sendCounter % 2 == 1, let pk = packet {
+            let d = pk.encode()
+            lastSent = d
+            sentCount += 1
+            onSend?(d)
+            if sendCounter % 20 == 1 {
+                AppLog.shared.add("NAV", "gửi #\(sentCount): \(pk.turn.label) \(pk.distanceToTurn) m, tốc độ \(Int(currentSpeedKmh)) km/h, bản đồ \(mapPointCount) điểm, phạm vi \(lastRangeSent) m, \(sideData.count) gói đường/hồ")
+            }
         }
         if let m = mapData {
             onSend?(m)

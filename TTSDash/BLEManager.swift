@@ -251,14 +251,25 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
     // MARK: Gui chi duong
 
+    /// Hang doi goi cho ghi khong phan hoi. Goi ban do/duong nhanh/ho den lien tuc nen neu hang doi dong qua nhieu thi bo goi cu.
+    private var pending: [Data] = []
+
     func sendNav(_ data: Data) {
-        guard link == .ready, let p = peripheral, let c = navChar else { return }
-        // Hai goi lien tiep (chi duong + ban do): neu hang doi day thi bo goi cu, goi moi se den sau 1 giay.
-        if p.canSendWriteWithoutResponse {
-            p.writeValue(data, for: c, type: .withoutResponse)
-        } else {
-            // Mot goi duoc ghi voi phan hoi de khong bi mat khi hang doi day.
-            p.writeValue(data, for: c, type: .withResponse)
+        guard link == .ready, let p = peripheral, let c = navChar else { pending.removeAll(); return }
+        if data.first == 0x00 { pending.removeAll() }          // ket thuc chi dan: bo moi goi cu
+        else if pending.count > 30 { pending.removeAll() }     // nghen: bo goi cu, goi moi se den ngay sau
+        pending.append(data)
+        flushPending(p, c)
+    }
+
+    private func flushPending(_ p: CBPeripheral, _ c: CBCharacteristic) {
+        while let d = pending.first, p.canSendWriteWithoutResponse {
+            p.writeValue(d, for: c, type: .withoutResponse)
+            pending.removeFirst()
         }
+    }
+
+    func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        if let c = navChar { flushPending(peripheral, c) }
     }
 }
