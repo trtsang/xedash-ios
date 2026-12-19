@@ -65,13 +65,35 @@ final class Navigator: ObservableObject {
         }
         message = "Đang tính đường..."
         AppLog.shared.add("TUYEN", "Bắt đầu tính đường tới \"\(dest.name ?? "?")\" (cách \(safeInt(Geo.distance(start, dest.placemark.coordinate) / 1000)) km đường chim bay)")
-        let req = MKDirections.Request()
-        req.source = MKMapItem(placemark: MKPlacemark(coordinate: start))
-        req.destination = dest
-        req.transportType = .automobile
+        let ud = UserDefaults.standard
+        let avoidHighway = ud.bool(forKey: "avoidHighway")
+        let avoidToll = ud.bool(forKey: "avoidToll")
+        func makeRequest(avoid: Bool) -> MKDirections.Request {
+            let r = MKDirections.Request()
+            r.source = MKMapItem(placemark: MKPlacemark(coordinate: start))
+            r.destination = dest
+            r.transportType = .automobile
+            if avoid {
+                r.highwayPreference = avoidHighway ? .avoid : .any
+                r.tollPreference = avoidToll ? .avoid : .any
+            }
+            return r
+        }
+        let wantAvoid = avoidHighway || avoidToll
         do {
-            let res = try await MKDirections(request: req).calculate()
-            guard let route = res.routes.first else {
+            var found: MKDirections.Response?
+            var note = ""
+            if wantAvoid {
+                AppLog.shared.add("TUYEN", "Tránh: cao tốc=\(avoidHighway), trạm thu phí=\(avoidToll)")
+                found = try? await MKDirections(request: makeRequest(avoid: true)).calculate()
+                if found?.routes.first == nil {   // khong co duong nao tranh duoc: tinh lai binh thuong va bao cho nguoi dung
+                    note = "Không có đường tránh được cao tốc / trạm thu phí, đang dùng đường thường."
+                    AppLog.shared.add("TUYEN", note)
+                    found = nil
+                }
+            }
+            if found == nil { found = try await MKDirections(request: makeRequest(avoid: false)).calculate() }
+            guard let route = found?.routes.first else {
                 message = "Không tìm thấy đường đi."
                 return
             }
@@ -80,7 +102,7 @@ final class Navigator: ObservableObject {
             AppLog.shared.add("TUYEN", "Đã xử lý tuyến: \(newPlan.coords.count) điểm, \(newPlan.maneuvers.count) chỗ rẽ")
             plan = newPlan
             hint = 0
-            message = ""
+            message = note
             let log = AppLog.shared
             log.add("TUYEN", "Tới \"\(dest.name ?? "?")\": \(safeInt(newPlan.total)) m, \(safeInt(newPlan.travelTime / 60)) phút, \(newPlan.maneuvers.count) chỗ rẽ")
             sideStore.ensureLoaded(near: start)   // tai truoc duong nhanh / ho nuoc quanh diem xuat phat

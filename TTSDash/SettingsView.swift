@@ -5,6 +5,8 @@ struct SettingsView: View {
     @ObservedObject private var dev = DevSettings.shared
     @AppStorage("appTheme") private var appTheme = 0
     @AppStorage("boardPassword") private var savedPassword = "0000"
+    @AppStorage("avoidHighway") private var avoidHighway = false
+    @AppStorage("avoidToll") private var avoidToll = false
     @State private var newName = ""
     @State private var newPassword = ""
 
@@ -71,6 +73,15 @@ struct SettingsView: View {
                     Text("Dẫn đường")
                 } footer: {
                     Text("Không bắt buộc: bạn có thể thoát app hoặc khóa màn hình, app vẫn chạy nền, nhận GPS (có thanh xanh trên iPhone) và gửi chỉ dẫn tới board. Khi iOS hỏi quyền vị trí, hãy chọn \"Luôn cho phép\".")
+                }
+
+                Section {
+                    Toggle("Tránh đường cao tốc", isOn: $avoidHighway)
+                    Toggle("Tránh trạm thu phí", isOn: $avoidToll)
+                } header: {
+                    Text("Tuyến đường")
+                } footer: {
+                    Text("Áp dụng cho lần tính đường tiếp theo (chọn lại đích hoặc dừng rồi dẫn đường lại). Nếu không có đường nào tránh được thì app dùng đường thường và báo trên màn hình. Xe máy điện thường không được đi cao tốc nên nên bật.")
                 }
 
                 Section("Giao diện") {
