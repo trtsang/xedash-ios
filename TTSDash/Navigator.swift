@@ -151,6 +151,9 @@ final class Navigator: ObservableObject {
         guard !(isNavigating && simulate) else { return }
         lastReal = loc
         lastRealAt = Date()
+        if !isNavigating, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 100 {
+            sideStore.ensureLoaded(near: loc.coordinate)   // tai truoc duong/ho quanh cho dang dung ngay khi mo app
+        }
         ingest(loc)
     }
 

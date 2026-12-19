@@ -37,6 +37,17 @@ final class SideRoadStore {
         let r = radius
         Task {
             let t0 = Date()
+            // Chua co du lieu nao: thu nap tu bo nho dem tren dia de co duong ngay (van tai moi ben duoi)
+            self.lock.lock(); let empty = self.ways.isEmpty && self.waters.isEmpty; self.lock.unlock()
+            if empty, let cached = SideRoadStore.loadCache(near: c) {
+                self.lock.lock()
+                self.ways = cached.roads
+                self.waters = cached.waters
+                self.center = cached.center
+                self.generation += 1
+                self.lock.unlock()
+                AppLog.shared.add("DUONG", "Nạp từ bộ nhớ đệm: \(cached.roads.count) đường, \(cached.waters.count) vùng nước")
+            }
             let res = await SideRoadStore.fetch(around: c, radius: r)
             self.lock.lock()
             self.loading = false
@@ -47,6 +58,7 @@ final class SideRoadStore {
                 self.lastLoad = Date()
                 self.generation += 1
                 self.lastError = ""
+                if let raw = res.raw { SideRoadStore.saveCache(raw, center: c) }
                 AppLog.shared.add("DUONG", "Tải OSM \(res.server): \(w.count) đường, \(res.waters.count) vùng nước, \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
             } else {
                 self.failedAt = Date()
@@ -77,8 +89,10 @@ final class SideRoadStore {
         var waters: [[CLLocationCoordinate2D]] = []
         var error = ""
         var server = ""
+        var raw: Data?
     }
 
+    /// Goi tat ca may chu Overpass DONG THOI, lay ket qua dau tien thanh cong (truoc day thu lan luot, moi cai toi 9 s).
     private static func fetch(around c: CLLocationCoordinate2D, radius: Double) async -> FetchResult {
         let classes = "motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link"
         let a = "(around:\(Int(radius)),\(c.latitude),\(c.longitude))"
@@ -88,59 +102,94 @@ final class SideRoadStore {
         let body = ("data=" + (q.addingPercentEncoding(withAllowedCharacters: allowed) ?? q)).data(using: .utf8)
         var res = FetchResult()
         res.error = "khong co mang"
-        for server in servers {
-            guard let url = URL(string: server) else { continue }
-            var req = URLRequest(url: url, timeoutInterval: 9)
-            req.httpMethod = "POST"
-            req.setValue("TTSDash/0.7 (xe dien, man hinh phu)", forHTTPHeaderField: "User-Agent")
-            req.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
-            req.setValue("application/json", forHTTPHeaderField: "Accept")
-            req.httpBody = body
-            do {
-                let (data, resp) = try await URLSession.shared.data(for: req)
-                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                guard code == 200 else {
-                    res.error = "\(URL(string: server)?.host ?? server): HTTP \(code)"
-                    AppLog.shared.add("LOI", "Overpass \(res.error)")
-                    continue
-                }
-                guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let els = root["elements"] as? [[String: Any]] else { res.error = "du lieu la"; continue }
-                var roads: [RoadWay] = []
-                var waters: [[CLLocationCoordinate2D]] = []
-                for e in els {
-                    let type = e["type"] as? String ?? ""
-                    let tags = e["tags"] as? [String: String] ?? [:]
-                    if type == "way", let g = e["geometry"] as? [[String: Double]] {
-                        let pts = coords(g)
-                        if let hw = tags["highway"] {
-                            if pts.count >= 2, let wgt = roadWeight(hw, tags) { roads.append(RoadWay(pts: pts, weight: wgt)) }
-                        } else if pts.count >= 4, let f = pts.first, let l = pts.last,
-                                  abs(f.latitude - l.latitude) < 1e-9, abs(f.longitude - l.longitude) < 1e-9 {
-                            waters.append(pts)   // chi nhan vung nuoc KHEP KIN; doan ho/song bo ngo khong ve (se thanh hinh gia)
-                        }
-                    } else if type == "relation", let members = e["members"] as? [[String: Any]] {
-                        var pieces: [[CLLocationCoordinate2D]] = []
-                        for m in members where (m["role"] as? String) == "outer" {
-                            if let g = m["geometry"] as? [[String: Double]] {
-                                let pts = coords(g)
-                                if pts.count >= 2 { pieces.append(pts) }
-                            }
-                        }
-                        waters.append(contentsOf: stitch(pieces))
+        await withTaskGroup(of: (String, Data?, String).self) { group in
+            for server in servers {
+                group.addTask {
+                    let host = URL(string: server)?.host ?? server
+                    guard let url = URL(string: server) else { return (host, nil, "URL sai") }
+                    var req = URLRequest(url: url, timeoutInterval: 8)
+                    req.httpMethod = "POST"
+                    req.setValue("TTSDash/0.7 (xe dien, man hinh phu)", forHTTPHeaderField: "User-Agent")
+                    req.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+                    req.setValue("application/json", forHTTPHeaderField: "Accept")
+                    req.httpBody = body
+                    do {
+                        let (data, resp) = try await URLSession.shared.data(for: req)
+                        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                        guard code == 200 else { return (host, nil, "HTTP \(code)") }
+                        return (host, data, "")
+                    } catch {
+                        return (host, nil, error.localizedDescription)
                     }
                 }
-                res.roads = roads
-                res.waters = waters
-                res.error = ""
-                res.server = URL(string: server)?.host ?? server
-                return res
-            } catch {
-                res.error = "\(URL(string: server)?.host ?? server): \(error.localizedDescription)"
+            }
+            for await (host, data, err) in group {
+                if let data = data, let parsed = parse(data) {
+                    res.roads = parsed.roads
+                    res.waters = parsed.waters
+                    res.error = ""
+                    res.server = host
+                    res.raw = data
+                    group.cancelAll()
+                    return
+                }
+                res.error = "\(host): \(err.isEmpty ? "du lieu la" : err)"
                 AppLog.shared.add("LOI", "Overpass \(res.error)")
             }
         }
         return res
+    }
+
+    /// Doc JSON Overpass thanh duong + vung nuoc.
+    fileprivate static func parse(_ data: Data) -> (roads: [RoadWay], waters: [[CLLocationCoordinate2D]])? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let els = root["elements"] as? [[String: Any]] else { return nil }
+        var roads: [RoadWay] = []
+        var waters: [[CLLocationCoordinate2D]] = []
+        for e in els {
+            let type = e["type"] as? String ?? ""
+            let tags = e["tags"] as? [String: String] ?? [:]
+            if type == "way", let g = e["geometry"] as? [[String: Double]] {
+                let pts = coords(g)
+                if let hw = tags["highway"] {
+                    if pts.count >= 2, let wgt = roadWeight(hw, tags) { roads.append(RoadWay(pts: pts, weight: wgt)) }
+                } else if pts.count >= 4, let f = pts.first, let l = pts.last,
+                          abs(f.latitude - l.latitude) < 1e-9, abs(f.longitude - l.longitude) < 1e-9 {
+                    waters.append(pts)   // chi nhan vung nuoc KHEP KIN
+                }
+            } else if type == "relation", let members = e["members"] as? [[String: Any]] {
+                var pieces: [[CLLocationCoordinate2D]] = []
+                for m in members where (m["role"] as? String) == "outer" {
+                    if let g = m["geometry"] as? [[String: Double]] {
+                        let pts = coords(g)
+                        if pts.count >= 2 { pieces.append(pts) }
+                    }
+                }
+                waters.append(contentsOf: stitch(pieces))
+            }
+        }
+        return (roads, waters)
+    }
+
+    // MARK: Bo nho dem tren dia: mo app lai o cho cu thi co duong ngay, khong doi mang
+
+    private static var cacheDir: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    }
+    fileprivate static func saveCache(_ raw: Data, center c: CLLocationCoordinate2D) {
+        try? raw.write(to: cacheDir.appendingPathComponent("osm-cache.json"))
+        let meta = "\(c.latitude),\(c.longitude),\(Date().timeIntervalSince1970)"
+        try? meta.write(to: cacheDir.appendingPathComponent("osm-cache.meta"), atomically: true, encoding: .utf8)
+    }
+    fileprivate static func loadCache(near c: CLLocationCoordinate2D) -> (roads: [RoadWay], waters: [[CLLocationCoordinate2D]], center: CLLocationCoordinate2D)? {
+        guard let meta = try? String(contentsOf: cacheDir.appendingPathComponent("osm-cache.meta"), encoding: .utf8) else { return nil }
+        let p = meta.split(separator: ",").compactMap { Double($0) }
+        guard p.count == 3 else { return nil }
+        let center = CLLocationCoordinate2D(latitude: p[0], longitude: p[1])
+        guard Geo.distance(center, c) < 250, Date().timeIntervalSince1970 - p[2] < 7 * 86400,
+              let raw = try? Data(contentsOf: cacheDir.appendingPathComponent("osm-cache.json")),
+              let parsed = parse(raw) else { return nil }
+        return (parsed.roads, parsed.waters, center)
     }
 
     /// Trong so uu tien cua duong; nil = bo (khong phai duong that tren mat dat hoac khong cho xe cong cong di).
