@@ -42,7 +42,7 @@
 <body>
 <header>
   <h1>TTS Dash · Bộ giả lập màn hình board Guition 4.3" (480×272)</h1>
-  <span>Chạy đúng code giao diện của firmware (LVGL). Click chuột trên màn hình giống chạm. Phần "chưa có" (pop-up tin nhắn, cuộc gọi, nhạc) sẽ thêm khi làm tiếp.</span>
+  <span>Chạy đúng code giao diện của firmware (LVGL). Click chuột trên màn hình giống chạm. <b style="color:#ffb347">Mọi dữ liệu trong trang web này (đường, hồ, tốc độ, nhạc) là GIẢ LẬP do bạn bấm chọn bên dưới.</b> Dữ liệu thật từ iPhone chỉ hiện trong app TTS Dash Board (file .exe, kết nối Wi-Fi). Nhạc thật cần board thật: iPhone ghép đôi Bluetooth trực tiếp với board nên bản giả lập trên máy tính không nhận được.</span>
 </header>
 <main>
   <div id="left">
@@ -109,7 +109,7 @@
     </div></details>
 
     <details open><summary>Nhạc trên iPhone (Apple Media Service)</summary><div class="body">
-      <label><span>iPhone đã cho phép điều khiển nhạc (đã ghép đôi Bluetooth)</span><input type="checkbox" id="music_on"></label>
+      <label><span>Giả lập: iPhone đã cho phép điều khiển nhạc (bài hát demo)</span><input type="checkbox" id="music_on"></label>
       <label><span>Đang phát</span><input type="checkbox" id="music_playing"></label>
       <label><span>Âm lượng (%)</span><input type="range" id="music_vol" min="0" max="100" step="1"><span class="val" id="v_music_vol"></span></label>
       <div class="hint">Bấm các nút trên tab NHAC của màn hình: lệnh được ghi ở nhật ký như iPhone nhận, bài hát/âm lượng/trạng thái đổi theo.</div>
@@ -173,8 +173,8 @@ const S = {
   gps:{module:true, fix:true, sats:9, speed:43},
   nav:{on:true, live:true, turn:2, dist:350, eta:14, remain:3200, street:'Nguyen Hue'},
   link:{on:true},
-  music:{on:true, playing:true, vol:60},
-  map:{on:true, shape:'auto', range:300, man:true, dest:false, side:true, water:true, spd:false, head:40, cidx:2,
+  music:{on:false, playing:true, vol:60},
+  map:{on:true, shape:'auto', range:300, man:true, dest:false, side:false, water:false, spd:false, head:40, cidx:2,
        custom:'0,-15\n0,0\n0,140\n18,160\n60,172\n150,174'}
 };
 
