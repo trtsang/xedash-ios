@@ -97,7 +97,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Thông báo trên màn hình board")
                 } footer: {
-                    Text("Công tắc này đã được lưu trên board. Chức năng hiện pop-up tin nhắn, Messenger, cuộc gọi và điều khiển nhạc sẽ được thêm khi dùng board thật.")
+                    Text("Board hiện pop-up tin nhắn (SMS, Messenger, Zalo, Telegram, WhatsApp, Viber…) và cuộc gọi đến có nút Nghe / Từ chối. Để iPhone cho phép: Cài đặt → Bluetooth → bấm (i) cạnh tên board → bật \"Chia sẻ thông báo hệ thống\". Cần ghép đôi Bluetooth với board (iPhone sẽ hỏi lần đầu).")
                 }
 
                 Section("Thông tin") {
