@@ -41,6 +41,28 @@ struct DevView: View {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
+                        Text("Tần số gửi bản đồ")
+                        Spacer()
+                        Text("\(Int(dev.mapHz)) lần/giây").bold().monospacedDigit()
+                    }
+                    Slider(value: $dev.mapHz, in: 4...20, step: 1)
+                    HStack {
+                        ForEach([4, 8, 10, 15, 20], id: \.self) { v in
+                            Button("\(v)") { dev.mapHz = Double(v) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+                    }
+                }
+            } header: {
+                Text("Tốc độ gửi dữ liệu")
+            } footer: {
+                Text("Mặc định 10 lần/giây. Khi Bluetooth bị nghẽn app tự bỏ khung cũ (số khung bị bỏ có trong log NAV). Đổi tần số có hiệu lực từ lần bắt đầu dẫn đường kế tiếp.")
+            }
+
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
                         Text("Tốc độ xe giả lập")
                         Spacer()
                         Text("\(Int(dev.simSpeedKmh)) km/h").bold().monospacedDigit()
@@ -58,6 +80,14 @@ struct DevView: View {
                 Text("Thử chỉ đường")
             } footer: {
                 Text("Áp dụng ngay cả khi đang chạy mô phỏng. Bật mô phỏng trong màn hình Dẫn đường (công tắc \"Mô phỏng chạy\" hiện khi đã chọn tuyến). Tốc độ này cũng được gửi tới board và quyết định mức zoom bản đồ.")
+            }
+
+            Section {
+                Toggle("Vẽ dữ liệu OSM lên bản đồ điện thoại", isOn: $dev.showOSM)
+            } header: {
+                Text("Kiểm tra dữ liệu bản đồ")
+            } footer: {
+                Text("Cam = đường, xanh = hồ nước app lấy từ OpenStreetMap để gửi cho board. Đối chiếu với bản đồ Apple bên dưới để biết dữ liệu có khớp thực tế không (cần đang dẫn đường để tải).")
             }
 
             Section("Trạng thái") {

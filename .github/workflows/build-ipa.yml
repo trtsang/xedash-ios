@@ -43,6 +43,13 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/TTSDash.app Payload/
+          # Chay nen: nhan GPS + giu ket noi Bluetooth khi thoat app / khoa man hinh
+          PL=Payload/TTSDash.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Delete :UIBackgroundModes" "$PL" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PL"
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string location" "$PL"
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:1 string bluetooth-central" "$PL"
+          echo "UIBackgroundModes:"; /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$PL"
           zip -qry TTSDash.ipa Payload
           ls -la TTSDash.ipa
 

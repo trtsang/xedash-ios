@@ -11,11 +11,23 @@ final class DevSettings: ObservableObject {
     /// Toc do xe gia lap khi thu chi duong (km/h).
     @Published var simSpeedKmh: Double { didSet { UserDefaults.standard.set(simSpeedKmh, forKey: "devSimSpeed") } }
 
+    /// Ve du lieu OSM dang gui chong len ban do dien thoai de doi chieu voi thuc te.
+    @Published var showOSM: Bool { didSet { UserDefaults.standard.set(showOSM, forKey: "devShowOSM") } }
+
+    /// Tan so gui ban do/duong nhanh/ho ve board (lan/giay). Tu ha xuong khi ket noi Bluetooth bi nghen.
+    @Published var mapHz: Double { didSet { UserDefaults.standard.set(mapHz, forKey: "devMapHz") } }
+    /// Giu man hinh sang khi dang dan duong (tuy chon trong Cai dat).
+    @Published var keepAwake: Bool { didSet { UserDefaults.standard.set(keepAwake, forKey: "keepAwake") } }
+
     private init() {
         let d = UserDefaults.standard
         unlocked = d.bool(forKey: "devUnlocked")
         trial = d.bool(forKey: "devTrial")
+        showOSM = d.bool(forKey: "devShowOSM")
         let s = d.double(forKey: "devSimSpeed")
         simSpeedKmh = s > 0 ? s : 30
+        let h = d.double(forKey: "devMapHz")
+        mapHz = h >= 4 ? min(h, 20) : 10
+        keepAwake = d.bool(forKey: "keepAwake")
     }
 }

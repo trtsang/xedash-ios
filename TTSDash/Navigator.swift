@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import UIKit
 import MapKit
 
 /// Bo nao dan duong: giu tuyen, theo doi vi tri, tinh goi du lieu, gui moi giay, mo phong.
@@ -20,9 +21,15 @@ final class Navigator: ObservableObject {
     @Published var mapPointCount = 0
     @Published var sideRoadCount = 0
     @Published var sideStatus = ""
+    @Published var osmRoads: [[CLLocationCoordinate2D]] = []
+    @Published var osmWaters: [[CLLocationCoordinate2D]] = []
 
     /// Noi nhan goi du lieu (Phan 2 se noi vao Bluetooth).
     var onSend: ((Data) -> Void)?
+    /// Duong truyen dang nghen (con goi cho gui): bo qua khung ban do nay, khung sau se moi hon.
+    var isBusy: () -> Bool = { false }
+    private var lastNavSend = Date.distantPast
+    private var skipped = 0
     /// So byte toi da cho mot lan ghi BLE (de gioi han so diem ban do).
     var maxWriteProvider: () -> Int = { 100 }
 
@@ -41,6 +48,7 @@ final class Navigator: ObservableObject {
     private var simDist = 0.0
     private var simSpeed: Double { DevSettings.shared.simSpeedKmh / 3.6 }   // Dev mode chinh duoc
     private var sendCounter = 0
+    private var osmGen = -1
     private var lastReal: CLLocation?
     private var lastRealAt = Date.distantPast
     private var lastFollow = Date.distantPast
@@ -86,6 +94,7 @@ final class Navigator: ObservableObject {
     func start() {
         guard plan != nil else { return }
         isNavigating = true
+        UIApplication.shared.isIdleTimerDisabled = DevSettings.shared.keepAwake
         sendCounter = 0
         AppLog.shared.add("NAV", simulate ? "Bắt đầu dẫn đường (mô phỏng \(Int(DevSettings.shared.simSpeedKmh)) km/h)" : "Bắt đầu dẫn đường")
         offRoute = false
@@ -95,12 +104,15 @@ final class Navigator: ObservableObject {
         mapData = nil
         sideData = []
         stopTimers()
-        sendTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        let hz = max(4, min(20, DevSettings.shared.mapHz))
+        lastNavSend = .distantPast
+        sendTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / hz, repeats: true) { [weak self] _ in
             self?.tickSend()
         }
+        RunLoop.main.add(sendTimer!, forMode: .common)
         if simulate {
             simDist = 0
-            simTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+            simTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
                 self?.tickSim()
             }
         }
@@ -109,6 +121,7 @@ final class Navigator: ObservableObject {
     func stop() {
         if isNavigating { AppLog.shared.add("NAV", "Dừng dẫn đường") }
         isNavigating = false
+        UIApplication.shared.isIdleTimerDisabled = false
         stopTimers()
         packet = nil
         offRoute = false
@@ -232,6 +245,12 @@ final class Navigator: ObservableObject {
         sideStore.ensureLoaded(near: loc.coordinate)
         sideData = sideStore.packets(at: loc.coordinate, heading: mapHeading, range: range, maxWrite: maxWriteProvider())
         if sideRoadCount != sideStore.count { sideRoadCount = sideStore.count }
+        if DevSettings.shared.showOSM && osmGen != sideStore.generation {
+            osmGen = sideStore.generation
+            let sn = sideStore.snapshot()
+            osmRoads = sn.roads
+            osmWaters = sn.waters
+        }
         if sideStatus != sideStore.lastError { sideStatus = sideStore.lastError }
     }
 
@@ -243,17 +262,20 @@ final class Navigator: ObservableObject {
         guard isNavigating else { return }
         if !simulate { predictFromLastFix() }
         sendCounter += 1
-        // Goi chi duong 0x01 moi 0.5 s; ban do + duong nhanh + ho nuoc moi 0.25 s
-        if sendCounter % 2 == 1, let pk = packet {
+        // Goi chi duong 0x01 moi 0.5 s; ban do + duong nhanh + ho nuoc moi khung (mapHz lan/giay)
+        let now = Date()
+        if now.timeIntervalSince(lastNavSend) >= 0.5, let pk = packet {
+            lastNavSend = now
             let d = pk.encode()
             lastSent = d
             sentCount += 1
             onSend?(d)
-            if sendCounter % 20 == 1 {
-                AppLog.shared.add("NAV", "gửi #\(sentCount): \(pk.turn.label) \(pk.distanceToTurn) m, tốc độ \(Int(currentSpeedKmh)) km/h, bản đồ \(mapPointCount) điểm, phạm vi \(lastRangeSent) m, \(sideData.count) gói đường/hồ")
+            if sentCount % 10 == 1 {
+                AppLog.shared.add("NAV", "gửi #\(sentCount): \(pk.turn.label) \(pk.distanceToTurn) m, tốc độ \(Int(currentSpeedKmh)) km/h, bản đồ \(mapPointCount) điểm, phạm vi \(lastRangeSent) m, \(sideData.count) gói đường/hồ, bỏ \(skipped) khung nghẽn")
             }
         }
         if let m = mapData {
+            if isBusy() { skipped += 1; return }   // thich ung: nghen thi bo khung, khung sau moi hon
             onSend?(m)
             for d in sideData { onSend?(d) }
         }

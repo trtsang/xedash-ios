@@ -44,6 +44,7 @@ struct TTSDashApp: App {
         nav.onSend = { d in
             if wifi.isReady { wifi.send(d) } else { ble.sendNav(d) }
         }
+        nav.isBusy = { !wifi.isReady && ble.hasBacklog }
         nav.maxWriteProvider = { wifi.isReady ? 240 : ble.maxWrite }
         loc.start()
     }

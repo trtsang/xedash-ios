@@ -254,6 +254,9 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     /// Hang doi goi cho ghi khong phan hoi. Goi ban do/duong nhanh/ho den lien tuc nen neu hang doi dong qua nhieu thi bo goi cu.
     private var pending: [Data] = []
 
+    /// Hang doi con goi chua gui di (Bluetooth dang nghen).
+    var hasBacklog: Bool { !pending.isEmpty }
+
     func sendNav(_ data: Data) {
         guard link == .ready, let p = peripheral, let c = navChar else { pending.removeAll(); return }
         if data.first == 0x00 { pending.removeAll() }          // ket thuc chi dan: bo moi goi cu

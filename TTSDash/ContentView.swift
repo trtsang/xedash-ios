@@ -49,6 +49,14 @@ struct ContentView: View {
             if let dest = nav.destination {
                 Marker(dest.name ?? "Đích", coordinate: dest.placemark.coordinate)
             }
+            if dev.unlocked && dev.showOSM {
+                ForEach(Array(nav.osmWaters.enumerated()), id: \.offset) { _, ring in
+                    MapPolygon(coordinates: ring).foregroundStyle(.cyan.opacity(0.35))
+                }
+                ForEach(Array(nav.osmRoads.enumerated()), id: \.offset) { _, way in
+                    MapPolyline(coordinates: way).stroke(.orange, lineWidth: 2)
+                }
+            }
             if nav.isNavigating && nav.simulate, let c = nav.currentCoord {
                 Annotation("", coordinate: c) {
                     Circle().fill(.orange).frame(width: 18, height: 18)

@@ -5,7 +5,8 @@ import Foundation
 /// Co mang thi board ve them ngo re mo mo va ho nuoc; mat mang thi chi ve tuyen chinh.
 final class SideRoadStore {
     private let lock = NSLock()
-    private var ways: [[CLLocationCoordinate2D]] = []
+    struct RoadWay { let pts: [CLLocationCoordinate2D]; let weight: Double }
+    private var ways: [RoadWay] = []
     private var waters: [[CLLocationCoordinate2D]] = []
     private var center: CLLocationCoordinate2D?
     private var loading = false
@@ -13,6 +14,13 @@ final class SideRoadStore {
     private var failedAt = Date.distantPast
     private let radius = 650.0
     private(set) var lastError = ""
+    private(set) var generation = 0   // tang moi lan tai thanh cong
+
+    /// Du lieu dang dung (de Dev mode ve chong len ban do dien thoai doi chieu).
+    func snapshot(limit: Int = 500) -> (roads: [[CLLocationCoordinate2D]], waters: [[CLLocationCoordinate2D]]) {
+        lock.lock(); defer { lock.unlock() }
+        return (ways.prefix(limit).map { $0.pts }, Array(waters.prefix(60)))
+    }
 
     var count: Int { lock.lock(); defer { lock.unlock() }; return ways.count }
     var waterCount: Int { lock.lock(); defer { lock.unlock() }; return waters.count }
@@ -37,6 +45,7 @@ final class SideRoadStore {
                 self.waters = res.waters
                 self.center = c
                 self.lastLoad = Date()
+                self.generation += 1
                 self.lastError = ""
                 AppLog.shared.add("DUONG", "Tải OSM \(res.server): \(w.count) đường, \(res.waters.count) vùng nước, \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
             } else {
@@ -64,7 +73,7 @@ final class SideRoadStore {
     ]
 
     private struct FetchResult {
-        var roads: [[CLLocationCoordinate2D]]?
+        var roads: [RoadWay]?
         var waters: [[CLLocationCoordinate2D]] = []
         var error = ""
         var server = ""
@@ -97,17 +106,18 @@ final class SideRoadStore {
                 }
                 guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let els = root["elements"] as? [[String: Any]] else { res.error = "du lieu la"; continue }
-                var roads: [[CLLocationCoordinate2D]] = []
+                var roads: [RoadWay] = []
                 var waters: [[CLLocationCoordinate2D]] = []
                 for e in els {
                     let type = e["type"] as? String ?? ""
                     let tags = e["tags"] as? [String: String] ?? [:]
                     if type == "way", let g = e["geometry"] as? [[String: Double]] {
                         let pts = coords(g)
-                        if tags["highway"] != nil {
-                            if pts.count >= 2 { roads.append(pts) }
-                        } else if pts.count >= 4 {
-                            waters.append(pts)   // vung nuoc dong (first == last)
+                        if let hw = tags["highway"] {
+                            if pts.count >= 2, let wgt = roadWeight(hw, tags) { roads.append(RoadWay(pts: pts, weight: wgt)) }
+                        } else if pts.count >= 4, let f = pts.first, let l = pts.last,
+                                  abs(f.latitude - l.latitude) < 1e-9, abs(f.longitude - l.longitude) < 1e-9 {
+                            waters.append(pts)   // chi nhan vung nuoc KHEP KIN; doan ho/song bo ngo khong ve (se thanh hinh gia)
                         }
                     } else if type == "relation", let members = e["members"] as? [[String: Any]] {
                         var pieces: [[CLLocationCoordinate2D]] = []
@@ -131,6 +141,25 @@ final class SideRoadStore {
             }
         }
         return res
+    }
+
+    /// Trong so uu tien cua duong; nil = bo (khong phai duong that tren mat dat hoac khong cho xe cong cong di).
+    private static func roadWeight(_ hw: String, _ tags: [String: String]) -> Double? {
+        if let t = tags["tunnel"], t != "no" { return nil }                       // ham: khong thay tren mat dat
+        if let a = tags["access"], a == "private" || a == "no" { return nil }     // duong rieng
+        if tags["area"] == "yes" { return nil }                                  // vien khu vuc, khong phai duong
+        if let l = tags["layer"], let n = Int(l), n < 0 { return nil }
+        if hw == "service", let sv = tags["service"],
+           ["parking_aisle", "driveway", "drive-through", "emergency_access"].contains(sv) { return nil }
+        switch hw {
+        case "motorway", "trunk", "motorway_link", "trunk_link": return 2.2
+        case "primary", "primary_link": return 2.0
+        case "secondary", "secondary_link": return 1.7
+        case "tertiary", "tertiary_link": return 1.4
+        case "residential", "unclassified", "living_street": return 1.1
+        case "service": return 0.8
+        default: return 0.8
+        }
     }
 
     private static func coords(_ g: [[String: Double]]) -> [CLLocationCoordinate2D] {
@@ -197,15 +226,16 @@ final class SideRoadStore {
         return out
     }
 
-    private func roadPolys(_ ways: [[CLLocationCoordinate2D]], c: CLLocationCoordinate2D, cs: Double, sn: Double, kx: Double,
+    private func roadPolys(_ ways: [RoadWay], c: CLLocationCoordinate2D, cs: Double, sn: Double, kx: Double,
                            range: Double, w: (xmax: Double, ymin: Double, ymax: Double)) -> [[(Int, Int)]] {
         guard !ways.isEmpty else { return [] }
-        var runs: [[(Double, Double)]] = []
-        for way in ways {
-            let local = toLocal(way, c: c, cs: cs, sn: sn, kx: kx)
+        var runs: [([(Double, Double)], Double)] = []
+        for rw in ways {
+            let local = toLocal(rw.pts, c: c, cs: cs, sn: sn, kx: kx)
+            let weight = rw.weight
             var cur: [(Double, Double)] = []
             func flush() {
-                if cur.count >= 2 { runs.append(cur) }
+                if cur.count >= 2 { runs.append((cur, weight)) }
                 cur = []
             }
             for i in 1..<local.count {
@@ -224,7 +254,7 @@ final class SideRoadStore {
         }
         // rut gon, bo doan qua ngan, uu tien doan gan phan giua man hinh
         var items: [(pts: [(Int, Int)], score: Double)] = []
-        for r in runs {
+        for (r, weight) in runs {
             let idx = RoutePlan.simplify(r, forced: [], tol: 2.5)
             let pts = idx.map { (Int(r[$0].0.rounded()), Int(r[$0].1.rounded())) }
             var len = 0.0
@@ -232,7 +262,7 @@ final class SideRoadStore {
             if len < max(12, range * 0.12) || pts.count < 2 { continue }
             let cy = range * 0.4
             let dmin = r.map { hypot($0.0, $0.1 - cy) }.min() ?? 0
-            items.append((pts, dmin))
+            items.append((pts, dmin / weight))   // duong lon duoc uu tien hon ngo nho
         }
         items.sort { $0.score < $1.score }
         var chosen: [[(Int, Int)]] = []

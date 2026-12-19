@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject var ble: BLEManager
+    @ObservedObject private var dev = DevSettings.shared
     @AppStorage("appTheme") private var appTheme = 0
     @AppStorage("boardPassword") private var savedPassword = "0000"
     @State private var newName = ""
@@ -62,6 +63,14 @@ struct SettingsView: View {
                     Text("Mật khẩu kết nối")
                 } footer: {
                     Text("Mặc định 0000. Nếu sửa ô cuối cùng thì lần kết nối sau app dùng mật khẩu đó. Hãy đổi mật khẩu mặc định.")
+                }
+
+                Section {
+                    Toggle("Giữ màn hình sáng khi dẫn đường", isOn: $dev.keepAwake)
+                } header: {
+                    Text("Dẫn đường")
+                } footer: {
+                    Text("Không bắt buộc: bạn có thể thoát app hoặc khóa màn hình, app vẫn chạy nền, nhận GPS (có thanh xanh trên iPhone) và gửi chỉ dẫn tới board. Khi iOS hỏi quyền vị trí, hãy chọn \"Luôn cho phép\".")
                 }
 
                 Section("Giao diện") {
