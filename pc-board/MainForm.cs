@@ -73,7 +73,23 @@ sealed class MainForm : Form
         _wifi.Status += t => { _wifiText = t; PushState(); };
         _wifi.Start();
 
-        _wv.NavigateToString(LoadHtml());
+        // NavigateToString gioi han 2 MB (loi "Value does not fall within the expected range"); trang gio co video chao nen lon hon.
+        // Ghi ra thu muc tam roi cho WebView2 doc qua ten mien ao.
+        try
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "TTSDashBoard");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "simulator.html"), LoadHtml(), new System.Text.UTF8Encoding(false));
+            _wv.CoreWebView2.SetVirtualHostNameToFolderMapping("ttsdash.local", dir,
+                Microsoft.Web.WebView2.Core.CoreWebView2HostResourceAccessKind.Allow);
+            _wv.CoreWebView2.Navigate("https://ttsdash.local/simulator.html");
+        }
+        catch (Exception ex)
+        {
+            var html = LoadHtml();
+            if (html.Length < 2000000) _wv.NavigateToString(html);
+            else MessageBox.Show("Không mở được trang giả lập: " + ex.Message, "TTS Dash", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
         await _ble.StartAsync();
     }
 
