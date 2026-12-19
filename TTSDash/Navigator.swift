@@ -178,16 +178,16 @@ final class Navigator: ObservableObject {
             mapHeading = Geo.bearing(plan.coords[p.segment], plan.coords[p.segment + 1])
         }
         let kmh = max(0, loc.speed) * 3.6
-        let base: Double = kmh < 15 ? 70 : (kmh < 30 ? 100 : (kmh < 50 ? 150 : 230))
+        let base: Double = kmh < 15 ? 45 : (kmh < 30 ? 65 : (kmh < 50 ? 100 : 160))
         var range = base
         let dTurn = Double(packet?.distanceToTurn ?? 0)
         // Phong to tu dong: cho re o xa thi giu muc zoom co ban; gan toi thi thu xa dan de thay cho re, toi da 2.2 lan
-        if dTurn > range && dTurn < base * 2.2 { range = min(dTurn * 1.15, base * 2.2) }
+        if dTurn > range && dTurn < base * 1.8 { range = min(dTurn * 1.15, base * 1.8) }
         let budget = min(app40, max(4, (maxWriteProvider() - 6) / 4))
         var md = plan.mapData(at: loc.coordinate, heading: mapHeading, along: p.along,
                               range: range, maxPoints: budget)
         md.heading = Int(mapHeading.rounded())
-        md.speedKmh = Int(kmh.rounded())
+        md.speedKmh = loc.speed >= 0 ? Int(kmh.rounded()) : 0xFFFF  // toc do am = GPS chua biet
         if let eta = packet?.etaMinutes {
             let arr = Date().addingTimeInterval(Double(eta) * 60)
             let c = Calendar.current.dateComponents([.hour, .minute], from: arr)

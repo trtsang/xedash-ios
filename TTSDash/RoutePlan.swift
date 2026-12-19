@@ -129,6 +129,9 @@ final class RoutePlan {
     /// Doan huong re tu loi chi dan (tieng Viet / tieng Anh).
     static func turnFromText(_ action: String) -> Turn? {
         let t = action.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).lowercased()
+            .replacingOccurrences(of: "đ", with: "d")
+        // cau kieu "diem den o ben phai" khong phai la re phai
+        if ["diem den", "destination", "arrive", "da den", "den noi"].contains(where: { t.contains($0) }) { return nil }
         func has(_ keys: [String]) -> Bool { keys.contains { t.contains($0) } }
         if has(["quay dau", "u-turn", "u turn"]) { return .uTurn }
         let left = has(["trai", "left"]), right = has(["phai", "right"])
