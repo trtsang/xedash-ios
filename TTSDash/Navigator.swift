@@ -64,6 +64,7 @@ final class Navigator: ObservableObject {
             return
         }
         message = "Đang tính đường..."
+        AppLog.shared.add("TUYEN", "Bắt đầu tính đường tới \"\(dest.name ?? "?")\" (cách \(safeInt(Geo.distance(start, dest.placemark.coordinate) / 1000)) km đường chim bay)")
         let req = MKDirections.Request()
         req.source = MKMapItem(placemark: MKPlacemark(coordinate: start))
         req.destination = dest
@@ -74,15 +75,17 @@ final class Navigator: ObservableObject {
                 message = "Không tìm thấy đường đi."
                 return
             }
+            AppLog.shared.add("TUYEN", "MapKit trả về tuyến \(safeInt(route.distance / 1000)) km, \(route.steps.count) bước, \(route.polyline.pointCount) điểm")
             let newPlan = RoutePlan(route: route, destinationName: dest.name ?? "Dich")
+            AppLog.shared.add("TUYEN", "Đã xử lý tuyến: \(newPlan.coords.count) điểm, \(newPlan.maneuvers.count) chỗ rẽ")
             plan = newPlan
             hint = 0
             message = ""
             let log = AppLog.shared
-            log.add("TUYEN", "Tới \"\(dest.name ?? "?")\": \(Int(newPlan.total)) m, \(Int(newPlan.travelTime / 60)) phút, \(newPlan.maneuvers.count) chỗ rẽ")
+            log.add("TUYEN", "Tới \"\(dest.name ?? "?")\": \(safeInt(newPlan.total)) m, \(safeInt(newPlan.travelTime / 60)) phút, \(newPlan.maneuvers.count) chỗ rẽ")
             sideStore.ensureLoaded(near: start)   // tai truoc duong nhanh / ho nuoc quanh diem xuat phat
-            for (i, m) in newPlan.maneuvers.enumerated() {
-                log.add("TUYEN", "#\(i + 1) +\(Int(m.along)) m  \"\(m.raw)\" → \(m.turn.label) | tên đường: \(m.street.isEmpty ? "(trống)" : m.street)")
+            for (i, m) in newPlan.maneuvers.enumerated().prefix(40) {
+                log.add("TUYEN", "#\(i + 1) +\(safeInt(m.along)) m  \"\(m.raw)\" → \(m.turn.label) | tên đường: \(m.street.isEmpty ? "(trống)" : m.street)")
             }
         } catch {
             message = "Lỗi tính đường: \(error.localizedDescription)"
@@ -199,7 +202,7 @@ final class Navigator: ObservableObject {
                !rerouting, Date().timeIntervalSince(lastRerouteAt) > 10 {
                 rerouting = true
                 lastRerouteAt = Date()
-                AppLog.shared.add("NAV", "Lệch tuyến \(Int(p.offset)) m, tính lại đường")
+                AppLog.shared.add("NAV", "Lệch tuyến \(safeInt(p.offset)) m, tính lại đường")
                 let from = loc.coordinate
                 Task { @MainActor in
                     await self.computeRoute(from: from)
@@ -230,9 +233,9 @@ final class Navigator: ObservableObject {
         let budget = min(app40, max(4, (maxWriteProvider() - 6) / 4))
         var md = plan.mapData(at: loc.coordinate, heading: mapHeading, along: p.along,
                               range: range, maxPoints: budget)
-        md.heading = Int(mapHeading.rounded())
-        md.speedKmh = loc.speed >= 0 ? Int(kmh.rounded()) : 0xFFFF  // toc do am = GPS chua biet
-        lastRangeSent = Int(range)
+        md.heading = safeInt(mapHeading.rounded())
+        md.speedKmh = loc.speed >= 0 ? safeInt(kmh.rounded()) : 0xFFFF  // toc do am = GPS chua biet
+        lastRangeSent = safeInt(range)
         if let eta = packet?.etaMinutes {
             let arr = Date().addingTimeInterval(Double(eta) * 60)
             let c = Calendar.current.dateComponents([.hour, .minute], from: arr)
@@ -271,7 +274,7 @@ final class Navigator: ObservableObject {
             sentCount += 1
             onSend?(d)
             if sentCount % 10 == 1 {
-                AppLog.shared.add("NAV", "gửi #\(sentCount): \(pk.turn.label) \(pk.distanceToTurn) m, tốc độ \(Int(currentSpeedKmh)) km/h, bản đồ \(mapPointCount) điểm, phạm vi \(lastRangeSent) m, \(sideData.count) gói đường/hồ, bỏ \(skipped) khung nghẽn")
+                AppLog.shared.add("NAV", "gửi #\(sentCount): \(pk.turn.label) \(pk.distanceToTurn) m, tốc độ \(safeInt(currentSpeedKmh)) km/h, bản đồ \(mapPointCount) điểm, phạm vi \(lastRangeSent) m, \(sideData.count) gói đường/hồ, bỏ \(skipped) khung nghẽn")
             }
         }
         if let m = mapData {

@@ -22,6 +22,12 @@ extension MKMultiPoint {
     }
 }
 
+/// Doi Double sang Int an toan (NaN / vo cuc / qua lon khong lam app sap).
+@inline(__always) func safeInt(_ d: Double) -> Int {
+    guard d.isFinite else { return 0 }
+    return Int(max(-1e9, min(1e9, d)))
+}
+
 enum Geo {
     static func distance(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
         let r = 6371000.0
@@ -67,6 +73,8 @@ final class RoutePlan {
     let total: Double
     let travelTime: TimeInterval
     let polyline: MKPolyline
+    /// Duong ve tren ban do dien thoai: rut gon con <= ~1500 diem (tuyen xa co the co hang tram nghin diem).
+    let displayCoords: [CLLocationCoordinate2D]
 
     init(route: MKRoute, destinationName: String) {
         var pts: [CLLocationCoordinate2D] = []
@@ -89,6 +97,12 @@ final class RoutePlan {
         total = cumulative.last ?? 0
         travelTime = route.expectedTravelTime
         polyline = route.polyline
+        let stride = max(1, pts.count / 1500)
+        var disp: [CLLocationCoordinate2D] = []
+        disp.reserveCapacity(pts.count / stride + 2)
+        for i in Swift.stride(from: 0, to: pts.count, by: stride) { disp.append(pts[i]) }
+        if let l = pts.last, let dl = disp.last, dl.latitude != l.latitude || dl.longitude != l.longitude { disp.append(l) }
+        displayCoords = disp
 
         var list: [Maneuver] = []
         let lastIdx = max(0, pts.count - 1)
@@ -116,10 +130,9 @@ final class RoutePlan {
     /// Khong co ten duong thi `street` rong (board se hien huong re).
     static func splitInstruction(_ text: String) -> (action: String, street: String) {
         let markers = [" vào ", " trên ", " theo ", " tới ", " onto ", " on ", " toward ", " towards "]
-        let lower = text.lowercased()
         var best: (Range<String.Index>)?
-        for m in markers {
-            if let r = lower.range(of: m), best == nil || r.lowerBound < best!.lowerBound { best = r }
+        for m in markers {   // tim tren chinh chuoi goc (khong lowercased) de chi so luon hop le
+            if let r = text.range(of: m, options: .caseInsensitive), best == nil || r.lowerBound < best!.lowerBound { best = r }
         }
         guard let r = best else { return (text, "") }
         let action = String(text[text.startIndex..<r.lowerBound])
@@ -190,14 +203,14 @@ final class RoutePlan {
 
     func packet(along: Double) -> NavPacket {
         let remaining = max(0, total - along)
-        let eta = total > 0 ? Int((travelTime * (remaining / total) / 60).rounded(.up)) : 0
+        let eta = total > 0 ? safeInt((travelTime * (remaining / total) / 60).rounded(.up)) : 0
         if remaining < 25 {
-            return NavPacket(turn: .arrive, distanceToTurn: Int(remaining), etaMinutes: 0,
-                             remainingMeters: Int(remaining), street: maneuvers.last?.street ?? "")
+            return NavPacket(turn: .arrive, distanceToTurn: safeInt(remaining), etaMinutes: 0,
+                             remainingMeters: safeInt(remaining), street: maneuvers.last?.street ?? "")
         }
         let m = maneuvers.first(where: { $0.along > along + 3 }) ?? maneuvers[maneuvers.count - 1]
-        return NavPacket(turn: m.turn, distanceToTurn: Int(max(0, m.along - along)), etaMinutes: eta,
-                         remainingMeters: Int(remaining), street: m.street)
+        return NavPacket(turn: m.turn, distanceToTurn: safeInt(max(0, m.along - along)), etaMinutes: eta,
+                         remainingMeters: safeInt(remaining), street: m.street)
     }
 }
 
@@ -271,7 +284,7 @@ extension RoutePlan {
         // Cat doan nam ngoai khung hinh board (giu diem dau tien vuot ra ngoai de net ve ke tiep het man hinh)
         var limit = local.count
         let xLim = range * 2.8, yLim = range * 1.5
-        for i in 1..<local.count where abs(local[i].0) > xLim || local[i].1 > yLim {
+        for i in 1..<max(1, local.count) where abs(local[i].0) > xLim || local[i].1 > yLim {
             limit = i + 1
             break
         }
@@ -299,10 +312,10 @@ extension RoutePlan {
             kept = kept.filter { pick.contains($0) }
         }
 
-        let pts = kept.map { (Int(view[$0].0.rounded()), Int(view[$0].1.rounded())) }
+        let pts = kept.map { (safeInt(view[$0].0.rounded()), safeInt(view[$0].1.rounded())) }
         var manIdx: Int?
         if let f = forced.first, let k = kept.firstIndex(of: f) { manIdx = k }
-        return MapData(range: Int(range.rounded()), points: pts, maneuverIndex: manIdx,
+        return MapData(range: safeInt(range.rounded()), points: pts, maneuverIndex: manIdx,
                        endsAtDestination: endAlong >= total - 0.5 && limit == local.count)
     }
 

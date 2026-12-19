@@ -1,6 +1,8 @@
 import Foundation
+import MetricKit
 
-/// Nhat ky hoat dong cua app (hien trong Dev mode). Giu toi da 800 dong gan nhat.
+/// Nhat ky hoat dong cua app (hien trong Dev mode). Giu toi da 800 dong gan nhat trong bo nho
+/// va GHI RA FILE ngay tung dong, nen neu app bi sap thi lan mo sau van doc duoc dong cuoi cung truoc khi sap.
 final class AppLog: ObservableObject {
     static let shared = AppLog()
 
@@ -19,10 +21,56 @@ final class AppLog: ObservableObject {
         return f
     }()
 
+    private let fileURL: URL = {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return dir.appendingPathComponent("ttsdash-log.txt")
+    }()
+    private let fileQueue = DispatchQueue(label: "ttsdash.log.file")
+    private let fmtFull: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "dd/MM HH:mm:ss"
+        return f
+    }()
+
+    private init() {
+        // Doc nhat ky lan chay truoc (neu co) de thay no dung o dau khi bi sap.
+        if let old = try? String(contentsOf: fileURL, encoding: .utf8), !old.isEmpty {
+            let lines = old.split(separator: "\n", omittingEmptySubsequences: true).suffix(150)
+            for l in lines { entries.append(Entry(time: Date(), tag: "TRUOC", text: String(l))) }
+            // Giu file khong qua lon
+            let keep = old.split(separator: "\n").suffix(1500).joined(separator: "\n") + "\n"
+            try? keep.write(to: fileURL, atomically: true, encoding: .utf8)
+        }
+        let wasClean = UserDefaults.standard.object(forKey: "cleanExit") as? Bool ?? true
+        UserDefaults.standard.set(false, forKey: "cleanExit")
+        if !wasClean {
+            add("SAP", "Lần chạy trước app bị thoát bất ngờ (sập). Các dòng [TRUOC] phía trên là nhật ký ngay trước lúc sập, dòng cuối cùng là bước đang làm dở.")
+        }
+    }
+
+    /// Goi khi app dong binh thuong / xuong nen: khong tinh la sap.
+    func markCleanExit(_ clean: Bool) { UserDefaults.standard.set(clean, forKey: "cleanExit") }
+
     /// Goi duoc tu moi luong.
     func add(_ tag: String, _ text: String) {
         let e = Entry(time: Date(), tag: tag, text: text)
+        writeToFile(e)
         if Thread.isMainThread { append(e) } else { DispatchQueue.main.async { self.append(e) } }
+    }
+
+    private func writeToFile(_ e: Entry) {
+        let line = "\(fmtFull.string(from: e.time)) [\(e.tag)] \(e.text)\n"
+        // Dong bo de dong cuoi khong bi mat khi app sap ngay sau do (dong ghi it nen khong anh huong toc do)
+        fileQueue.sync {
+            guard let data = line.data(using: .utf8) else { return }
+            if let h = try? FileHandle(forWritingTo: fileURL) {
+                defer { try? h.close() }
+                _ = try? h.seekToEnd()
+                try? h.write(contentsOf: data)
+            } else {
+                try? data.write(to: fileURL)
+            }
+        }
     }
 
     private func append(_ e: Entry) {
@@ -30,9 +78,36 @@ final class AppLog: ObservableObject {
         if entries.count > maxCount { entries.removeFirst(entries.count - maxCount) }
     }
 
-    func clear() { entries.removeAll() }
+    func clear() {
+        entries.removeAll()
+        fileQueue.sync { try? "".write(to: fileURL, atomically: true, encoding: .utf8) }
+    }
 
     func line(_ e: Entry) -> String { "\(AppLog.fmt.string(from: e.time)) [\(e.tag)] \(e.text)" }
 
     var fullText: String { entries.map(line).joined(separator: "\n") }
+}
+
+/// Nhan bao cao sap do iOS gui lai (MetricKit) o lan mo sau va ghi vao nhat ky: loai loi + cac ham trong ngan xep.
+final class CrashReporter: NSObject, MXMetricManagerSubscriber {
+    static let shared = CrashReporter()
+    func start() { MXMetricManager.shared.add(self) }
+
+    func didReceive(_ payloads: [MXDiagnosticPayload]) {
+        for p in payloads {
+            for c in p.crashDiagnostics ?? [] {
+                let sig = c.signal?.intValue ?? -1
+                let exc = c.exceptionType?.intValue ?? -1
+                let reason = c.terminationReason ?? ""
+                AppLog.shared.add("SAP", "Báo cáo sập của iOS: exception=\(exc) signal=\(sig) \(reason) ver=\(c.applicationVersion)")
+                if let js = String(data: c.callStackTree.jsonRepresentation(), encoding: .utf8) {
+                    // Chi lay ten cac ham trong app (subFrames long nhau): cat gon de doc duoc
+                    let names = js.components(separatedBy: "\"symbol\":\"").dropFirst().prefix(30).map { $0.prefix { $0 != "\"" } }
+                    AppLog.shared.add("SAP", "Ngăn xếp: " + names.joined(separator: " <- "))
+                    if names.isEmpty { AppLog.shared.add("SAP", "Ngăn xếp (thô): " + String(js.prefix(1500))) }
+                }
+            }
+        }
+    }
+    func didReceive(_ payloads: [MXMetricPayload]) {}
 }

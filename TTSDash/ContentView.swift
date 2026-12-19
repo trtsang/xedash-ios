@@ -44,7 +44,7 @@ struct ContentView: View {
         Map(position: $camera) {
             UserAnnotation()
             if let plan = nav.plan {
-                MapPolyline(plan.polyline).stroke(.blue, lineWidth: 6)
+                MapPolyline(coordinates: plan.displayCoords).stroke(.blue, lineWidth: 6)
             }
             if let dest = nav.destination {
                 Marker(dest.name ?? "Đích", coordinate: dest.placemark.coordinate)
@@ -122,8 +122,13 @@ struct ContentView: View {
                         Task { @MainActor in
                             await nav.computeRoute(from: loc.location?.coordinate)
                             if let plan = nav.plan {
+                                // Khung nhin an toan: huu han, khong vuot the gioi (MapKit sap neu rect NaN / qua lon)
                                 let r = plan.polyline.boundingMapRect
-                                camera = .rect(r.insetBy(dx: -r.width * 0.3, dy: -r.height * 0.5))
+                                if !r.isNull, r.width.isFinite, r.height.isFinite {
+                                    let big = r.insetBy(dx: -max(r.width * 0.3, 800), dy: -max(r.height * 0.5, 800))
+                                    let fit = big.intersection(MKMapRect.world)
+                                    if !fit.isNull, fit.width > 100, fit.height > 100 { camera = .rect(fit) }
+                                }
                             }
                         }
                     } label: {
@@ -174,7 +179,7 @@ struct ContentView: View {
             if let plan = nav.plan {
                 if !nav.isNavigating {
                     HStack {
-                        Text("\(distanceText(plan.total)) • \(Int((plan.travelTime / 60).rounded(.up))) phút")
+                        Text("\(distanceText(plan.total)) • \(safeInt((plan.travelTime / 60).rounded(.up))) phút")
                             .font(.headline)
                         Spacer()
                     }
@@ -242,7 +247,7 @@ struct ContentView: View {
     }
 
     private var statusLine: String {
-        let speed = Int(nav.currentSpeedKmh)
+        let speed = safeInt(nav.currentSpeedKmh)
         let linked = ble.link == .ready || wifi.isReady
         let boardText = linked ? "đã gửi \(nav.sentCount) gói tới board" : "chưa kết nối board (chỉ xem thử)"
         return "Tốc độ \(speed) km/h • " + boardText + " • bản đồ \(nav.mapPointCount) điểm • đường nhánh \(nav.sideRoadCount)" + (nav.sideStatus.isEmpty ? "" : " (lỗi tải: \(nav.sideStatus))")
@@ -250,7 +255,7 @@ struct ContentView: View {
 
     private func distanceText(_ m: Double) -> String {
         if m >= 1000 { return String(format: "%.1f km", m / 1000) }
-        return "\(Int(m.rounded())) m"
+        return "\(safeInt(m.rounded())) m"
     }
 }
 
