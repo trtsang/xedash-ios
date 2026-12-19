@@ -2,10 +2,12 @@ import MapKit
 import SwiftUI
 
 struct ContentView: View {
-    @StateObject private var loc = LocationService()
+    @EnvironmentObject private var loc: LocationService
     @EnvironmentObject private var ble: BLEManager
     @EnvironmentObject private var wifi: WifiLink
-    @StateObject private var nav = Navigator()
+    @EnvironmentObject private var nav: Navigator
+    @ObservedObject private var dev = DevSettings.shared
+    @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var results: [MKMapItem] = []
     @State private var searching = false
@@ -16,7 +18,7 @@ struct ContentView: View {
         ZStack(alignment: .top) {
             mapLayer
             VStack(spacing: 8) {
-                if !nav.isNavigating { searchBar }
+                topBar
                 if !results.isEmpty && !nav.isNavigating { resultList }
                 Spacer()
                 bottomPanel
@@ -24,14 +26,9 @@ struct ContentView: View {
             .padding(.horizontal, 10)
             .padding(.top, 6)
         }
-        .onAppear {
-            loc.onLocation = { nav.ingestReal($0) }
-            nav.onSend = { d in
-                if wifi.isReady { wifi.send(d) } else { ble.sendNav(d) }
-            }
-            nav.maxWriteProvider = { wifi.isReady ? 240 : ble.maxWrite }
-            loc.start()
-        }
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+        .onAppear { loc.start() }
         .onChange(of: nav.followTick) { _, _ in
             guard nav.isNavigating, let c = nav.currentCoord else { return }
             withAnimation(.linear(duration: 0.5)) {
@@ -68,6 +65,25 @@ struct ContentView: View {
     }
 
     // MARK: Tim dich
+
+    private var topBar: some View {
+        HStack(spacing: 8) {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.left")
+                    .font(.headline)
+                    .frame(width: 44, height: 44)
+                    .background(.regularMaterial, in: Circle())
+            }
+            if nav.isNavigating {
+                Text("Đang dẫn đường").font(.subheadline.bold())
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                Spacer()
+            } else {
+                searchBar
+            }
+        }
+    }
 
     private var searchBar: some View {
         HStack {
@@ -154,8 +170,10 @@ struct ContentView: View {
                             .font(.headline)
                         Spacer()
                     }
-                    Toggle("Mô phỏng chạy 30 km/h (thử ở nhà)", isOn: $nav.simulate)
-                        .font(.subheadline)
+                    if dev.unlocked {
+                        Toggle("Mô phỏng chạy \(Int(dev.simSpeedKmh)) km/h (Dev)", isOn: $nav.simulate)
+                            .font(.subheadline)
+                    }
                     HStack {
                         Button("Bắt đầu dẫn đường") { nav.start() }
                             .buttonStyle(.borderedProminent)
@@ -203,19 +221,22 @@ struct ContentView: View {
             if nav.offRoute {
                 Text("Lệch tuyến, đang tính lại...").font(.footnote).foregroundStyle(.orange)
             }
-            Divider()
-            Text(statusLine)
-                .font(.caption2).foregroundStyle(.secondary)
-            if let d = nav.lastSent {
-                Text(d.hexString).font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(.secondary).lineLimit(3)
+            if dev.unlocked {
+                Divider()
+                Text(statusLine)
+                    .font(.caption2).foregroundStyle(.secondary)
+                if let d = nav.lastSent {
+                    Text(d.hexString).font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.secondary).lineLimit(3)
+                }
             }
         }
     }
 
     private var statusLine: String {
         let speed = Int(nav.currentSpeedKmh)
-        let boardText = ble.link == .ready ? "đã gửi \(nav.sentCount) gói tới board" : "chưa kết nối board (chỉ xem thử)"
+        let linked = ble.link == .ready || wifi.isReady
+        let boardText = linked ? "đã gửi \(nav.sentCount) gói tới board" : "chưa kết nối board (chỉ xem thử)"
         return "Tốc độ \(speed) km/h • " + boardText + " • bản đồ \(nav.mapPointCount) điểm • đường nhánh \(nav.sideRoadCount)" + (nav.sideStatus.isEmpty ? "" : " (lỗi tải: \(nav.sideStatus))")
     }
 
@@ -225,6 +246,3 @@ struct ContentView: View {
     }
 }
 
-#Preview {
-    ContentView()
-}

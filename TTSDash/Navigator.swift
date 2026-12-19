@@ -39,7 +39,9 @@ final class Navigator: ObservableObject {
     private var sendTimer: Timer?
     private var simTimer: Timer?
     private var simDist = 0.0
-    private let simSpeed = 30.0 / 3.6   // 30 km/h
+    private var simSpeed: Double { DevSettings.shared.simSpeedKmh / 3.6 }   // Dev mode chinh duoc
+    private var sendCounter = 0
+    private var lastRangeSent = 0
 
     // MARK: Tinh tuyen
 
@@ -61,9 +63,15 @@ final class Navigator: ObservableObject {
                 message = "Không tìm thấy đường đi."
                 return
             }
-            plan = RoutePlan(route: route, destinationName: dest.name ?? "Dich")
+            let newPlan = RoutePlan(route: route, destinationName: dest.name ?? "Dich")
+            plan = newPlan
             hint = 0
             message = ""
+            let log = AppLog.shared
+            log.add("TUYEN", "Tới \"\(dest.name ?? "?")\": \(Int(newPlan.total)) m, \(Int(newPlan.travelTime / 60)) phút, \(newPlan.maneuvers.count) chỗ rẽ")
+            for (i, m) in newPlan.maneuvers.enumerated() {
+                log.add("TUYEN", "#\(i + 1) +\(Int(m.along)) m  \"\(m.raw)\" → \(m.turn.label) | tên đường: \(m.street.isEmpty ? "(trống)" : m.street)")
+            }
         } catch {
             message = "Lỗi tính đường: \(error.localizedDescription)"
         }
@@ -74,6 +82,8 @@ final class Navigator: ObservableObject {
     func start() {
         guard plan != nil else { return }
         isNavigating = true
+        sendCounter = 0
+        AppLog.shared.add("NAV", simulate ? "Bắt đầu dẫn đường (mô phỏng \(Int(DevSettings.shared.simSpeedKmh)) km/h)" : "Bắt đầu dẫn đường")
         offRoute = false
         offRouteSince = nil
         hint = 0
@@ -94,6 +104,7 @@ final class Navigator: ObservableObject {
     }
 
     func stop() {
+        if isNavigating { AppLog.shared.add("NAV", "Dừng dẫn đường") }
         isNavigating = false
         stopTimers()
         packet = nil
@@ -156,6 +167,7 @@ final class Navigator: ObservableObject {
                !rerouting, Date().timeIntervalSince(lastRerouteAt) > 10 {
                 rerouting = true
                 lastRerouteAt = Date()
+                AppLog.shared.add("NAV", "Lệch tuyến \(Int(p.offset)) m, tính lại đường")
                 let from = loc.coordinate
                 Task { @MainActor in
                     await self.computeRoute(from: from)
@@ -188,6 +200,7 @@ final class Navigator: ObservableObject {
                               range: range, maxPoints: budget)
         md.heading = Int(mapHeading.rounded())
         md.speedKmh = loc.speed >= 0 ? Int(kmh.rounded()) : 0xFFFF  // toc do am = GPS chua biet
+        lastRangeSent = Int(range)
         if let eta = packet?.etaMinutes {
             let arr = Date().addingTimeInterval(Double(eta) * 60)
             let c = Calendar.current.dateComponents([.hour, .minute], from: arr)
@@ -213,6 +226,10 @@ final class Navigator: ObservableObject {
         lastSent = d
         sentCount += 1
         onSend?(d)
+        sendCounter += 1
+        if sendCounter % 5 == 1 {
+            AppLog.shared.add("NAV", "gửi #\(sentCount): \(pk.turn.label) \(pk.distanceToTurn) m, tốc độ \(Int(currentSpeedKmh)) km/h, bản đồ \(mapPointCount) điểm, phạm vi \(lastRangeSent) m, đường nhánh \(sideData.count) gói")
+        }
         if let m = mapData {
             onSend?(m)
             for d in sideData { onSend?(d) }

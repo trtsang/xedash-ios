@@ -1,13 +1,11 @@
 import CoreBluetooth
 import SwiftUI
 
-/// Man hinh dau: bat buoc cap quyen Bluetooth va ket noi board truoc khi vao app.
-struct GateView: View {
+/// Man hinh ket noi board: cap quyen Bluetooth, quet, chon board, nhap mat khau.
+struct ConnectView: View {
     @EnvironmentObject var ble: BLEManager
-    @EnvironmentObject var wifi: WifiLink
-    var onEnter: () -> Void
+    @Environment(\.dismiss) private var dismiss
     @State private var passwordInput = ""
-    @State private var showWifi = false
 
     var body: some View {
         ZStack {
@@ -22,20 +20,19 @@ struct GateView: View {
                     .foregroundStyle(.white)
                 content
                 Spacer(minLength: 8)
-                wifiSection
-                Button("Bỏ qua, dùng thử khi chưa có board") { onEnter() }
-                    .font(.footnote)
-                    .foregroundStyle(.gray)
             }
             .padding(20)
         }
         .preferredColorScheme(.dark)
         .onChange(of: ble.link) { _, new in
-            if new == .ready { onEnter() }
+            if new == .ready { dismiss() }
         }
-        .onChange(of: wifi.isReady) { _, new in
-            if new { onEnter() }
+        .onAppear {
+            if ble.link == .ready { dismiss() }
+            else if ble.isActivated && ble.link == .idle { ble.startScan() }
         }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarColorScheme(.dark, for: .navigationBar)
     }
 
     @ViewBuilder
@@ -104,32 +101,6 @@ struct GateView: View {
             Button("Quét lại") { ble.startScan() }.foregroundStyle(.red)
             if !ble.info.isEmpty { step(text: ble.info) }
         }
-    }
-
-    /// Che do thu nghiem voi ban PC gia lap board (khong can Bluetooth).
-    @ViewBuilder
-    private var wifiSection: some View {
-        DisclosureGroup(isExpanded: $showWifi) {
-            VStack(spacing: 8) {
-                Text("Dành cho bản PC giả lập: iPhone và máy tính dùng chung Wi-Fi, nhập địa chỉ IP hiện trong cửa sổ TTS Dash trên máy tính.")
-                    .font(.caption).foregroundStyle(.gray)
-                TextField("IP máy tính, vd 192.168.1.20", text: $wifi.host)
-                    .textFieldStyle(.roundedBorder)
-                    .keyboardType(.numbersAndPunctuation)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                Button("Kết nối qua Wi-Fi") { wifi.connect(to: wifi.host) }
-                    .buttonStyle(.borderedProminent).tint(.red)
-                    .disabled(wifi.host.trimmingCharacters(in: .whitespaces).isEmpty)
-                if !wifi.status.isEmpty {
-                    Text(wifi.status).font(.caption).foregroundStyle(.orange).multilineTextAlignment(.center)
-                }
-            }
-            .padding(.top, 6)
-        } label: {
-            Text("Thử nghiệm qua Wi-Fi (bản PC)").font(.footnote).foregroundStyle(.gray)
-        }
-        .tint(.gray)
     }
 
     private func step(text: String) -> some View {

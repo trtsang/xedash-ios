@@ -5,7 +5,8 @@ import SwiftUI
 struct TTSDashApp: App {
     @StateObject private var ble = BLEManager()
     @StateObject private var wifi = WifiLink()
-    @State private var entered = false
+    @StateObject private var nav = Navigator()
+    @StateObject private var loc = LocationService()
     @AppStorage("appTheme") private var appTheme = 0
 
     private var scheme: ColorScheme? {
@@ -18,30 +19,32 @@ struct TTSDashApp: App {
 
     var body: some Scene {
         WindowGroup {
-            Group {
-                if entered {
-                    MainTabs()
-                } else {
-                    GateView { entered = true }
-                }
-            }
-            .environmentObject(ble)
-            .environmentObject(wifi)
-            .preferredColorScheme(entered ? scheme : .dark)
-            .onAppear {
-                if CBManager.authorization == .allowedAlways { ble.activate() }
-            }
+            HomeView()
+                .environmentObject(ble)
+                .environmentObject(wifi)
+                .environmentObject(nav)
+                .environmentObject(loc)
+                .preferredColorScheme(scheme)
+                .onAppear { wire() }
+                .onChange(of: ble.link) { _, new in AppLog.shared.add("BLE", "trạng thái: \(new)") }
+                .onChange(of: ble.info) { _, new in if !new.isEmpty { AppLog.shared.add("BLE", new) } }
+                .onChange(of: wifi.status) { _, new in if !new.isEmpty { AppLog.shared.add("WIFI", new) } }
+                .onChange(of: nav.message) { _, new in if !new.isEmpty { AppLog.shared.add("NAV", new) } }
+                .onChange(of: nav.sideRoadCount) { _, new in AppLog.shared.add("DUONG", "đường nhánh OSM đã tải: \(new) đoạn") }
+                .onChange(of: nav.sideStatus) { _, new in if !new.isEmpty { AppLog.shared.add("LOI", "tải đường nhánh lỗi: \(new)") } }
+                .onChange(of: loc.status) { _, new in AppLog.shared.add("GPS", "quyền vị trí: \(new.rawValue)") }
         }
     }
-}
 
-struct MainTabs: View {
-    var body: some View {
-        TabView {
-            ContentView()
-                .tabItem { Label("Dẫn đường", systemImage: "location.fill") }
-            SettingsView()
-                .tabItem { Label("Cài đặt", systemImage: "gearshape.fill") }
+    /// Noi cac thanh phan voi nhau mot lan khi app mo.
+    private func wire() {
+        AppLog.shared.add("APP", "Mở app, phiên bản \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?")")
+        if CBManager.authorization == .allowedAlways { ble.activate() }
+        loc.onLocation = { nav.ingestReal($0) }
+        nav.onSend = { d in
+            if wifi.isReady { wifi.send(d) } else { ble.sendNav(d) }
         }
+        nav.maxWriteProvider = { wifi.isReady ? 240 : ble.maxWrite }
+        loc.start()
     }
 }

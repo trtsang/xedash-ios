@@ -1,0 +1,125 @@
+import SwiftUI
+
+/// Dev mode: dung thu khong can board, thu nghiem qua Wi-Fi (ban PC), xem nhat ky, chinh toc do mo phong.
+struct DevView: View {
+    @EnvironmentObject var ble: BLEManager
+    @EnvironmentObject var wifi: WifiLink
+    @EnvironmentObject var nav: Navigator
+    @ObservedObject private var dev = DevSettings.shared
+    @ObservedObject private var log = AppLog.shared
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Dùng thử khi chưa có board", isOn: $dev.trial)
+            } header: {
+                Text("Chế độ dùng thử")
+            } footer: {
+                Text("Bật lên thì mục Dẫn đường mở được dù chưa kết nối board. Dữ liệu vẫn được tính và ghi vào nhật ký nhưng không có nơi nhận.")
+            }
+
+            Section {
+                TextField("IP máy tính, vd 192.168.1.20", text: $wifi.host)
+                    .keyboardType(.numbersAndPunctuation)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                if wifi.isReady {
+                    Button("Ngắt kết nối Wi-Fi", role: .destructive) { wifi.disconnect() }
+                } else {
+                    Button("Kết nối qua Wi-Fi") { wifi.connect(to: wifi.host) }
+                        .disabled(wifi.host.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                if !wifi.status.isEmpty {
+                    Text(wifi.status).font(.footnote).foregroundStyle(wifi.isReady ? .green : .orange)
+                }
+            } header: {
+                Text("Thử nghiệm qua Wi-Fi (bản PC giả lập board)")
+            } footer: {
+                Text("iPhone và máy tính dùng chung Wi-Fi, nhập địa chỉ IP hiện trong cửa sổ TTS Dash trên máy tính (cổng 8765).")
+            }
+
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Tốc độ xe giả lập")
+                        Spacer()
+                        Text("\(Int(dev.simSpeedKmh)) km/h").bold().monospacedDigit()
+                    }
+                    Slider(value: $dev.simSpeedKmh, in: 5...120, step: 1)
+                    HStack {
+                        ForEach([15, 30, 50, 80, 100], id: \.self) { v in
+                            Button("\(v)") { dev.simSpeedKmh = Double(v) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+                    }
+                }
+            } header: {
+                Text("Thử chỉ đường")
+            } footer: {
+                Text("Áp dụng ngay cả khi đang chạy mô phỏng. Bật mô phỏng trong màn hình Dẫn đường (công tắc \"Mô phỏng chạy\" hiện khi đã chọn tuyến). Tốc độ này cũng được gửi tới board và quyết định mức zoom bản đồ.")
+            }
+
+            Section("Trạng thái") {
+                row("Bluetooth", bleText)
+                row("Wi-Fi (PC)", wifi.isReady ? "đã kết nối" : "chưa kết nối")
+                row("Đang dẫn đường", nav.isNavigating ? (nav.simulate ? "có (mô phỏng)" : "có") : "không")
+                row("Gói đã gửi", "\(nav.sentCount)")
+                row("Đường nhánh OSM", "\(nav.sideRoadCount)" + (nav.sideStatus.isEmpty ? "" : " – lỗi: \(nav.sideStatus)"))
+                row("Điểm bản đồ", "\(nav.mapPointCount)")
+                if let d = nav.lastSent {
+                    Text(d.hexString).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                }
+            }
+
+            Section {
+                NavigationLink {
+                    LogView()
+                } label: {
+                    HStack {
+                        Label("Xem nhật ký", systemImage: "list.bullet.rectangle")
+                        Spacer()
+                        Text("\(log.entries.count) dòng").foregroundStyle(.secondary)
+                    }
+                }
+                ForEach(log.entries.suffix(4)) { e in
+                    Text(log.line(e)).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            } header: {
+                Text("Nhật ký")
+            }
+
+            Section {
+                Button("Tắt Dev mode", role: .destructive) {
+                    dev.trial = false
+                    dev.unlocked = false
+                }
+            } footer: {
+                Text("Mở lại bằng cách bấm logo TTS Dash 10 lần liên tục ở màn hình chính.")
+            }
+        }
+        .navigationTitle("Dev mode")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var bleText: String {
+        switch ble.link {
+        case .ready: return "đã kết nối \(ble.boardName)"
+        case .scanning: return "đang quét"
+        case .connecting, .discovering: return "đang kết nối"
+        case .authenticating: return "đang xác thực"
+        case .wrongPassword: return "sai mật khẩu"
+        case .idle: return "chưa kết nối"
+        }
+    }
+
+    private func row(_ a: String, _ b: String) -> some View {
+        HStack(alignment: .top) {
+            Text(a)
+            Spacer()
+            Text(b).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+        }
+        .font(.subheadline)
+    }
+}

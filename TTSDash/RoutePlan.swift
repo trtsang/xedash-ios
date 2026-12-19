@@ -5,6 +5,7 @@ struct Maneuver {
     let along: Double   // vi tri doc theo tuyen (m)
     let turn: Turn
     let street: String
+    var raw: String = ""   // loi chi dan goc cua MapKit (de ghi nhat ky)
 }
 
 struct Progress {
@@ -105,7 +106,7 @@ final class RoutePlan {
             // Huong re uu tien theo loi chi dan cua MapKit (chinh xac hon hinh hoc); khong doc duoc thi dung hinh hoc.
             let parts = RoutePlan.splitInstruction(step.instructions)
             let t = RoutePlan.turnFromText(parts.action) ?? geoTurn
-            list.append(Maneuver(along: cumulative[idx], turn: t, street: parts.street))
+            list.append(Maneuver(along: cumulative[idx], turn: t, street: parts.street, raw: step.instructions))
         }
         list.append(Maneuver(along: cumulative.last ?? 0, turn: .arrive, street: destinationName))
         maneuvers = list

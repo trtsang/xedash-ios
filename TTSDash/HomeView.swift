@@ -1,0 +1,203 @@
+import SwiftUI
+import UIKit
+
+enum Route: Hashable {
+    case nav, connect, settings, dev
+}
+
+/// Man hinh chinh: logo (bam 10 lan de mo Dev mode), trang thai ket noi, menu chuc nang.
+struct HomeView: View {
+    @EnvironmentObject var ble: BLEManager
+    @EnvironmentObject var wifi: WifiLink
+    @EnvironmentObject var nav: Navigator
+    @ObservedObject private var dev = DevSettings.shared
+    @State private var path: [Route] = []
+    @State private var taps = 0
+    @State private var lastTap = Date.distantPast
+    @State private var toast = ""
+    @State private var showNeedBoard = false
+
+    private var boardLinked: Bool { ble.link == .ready || wifi.isReady }
+    private var canNavigate: Bool { boardLinked || dev.trial }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            ScrollView {
+                VStack(spacing: 16) {
+                    header
+                    statusCard
+                    if nav.isNavigating { navigatingCard }
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                        tile("Dẫn đường", "location.fill", .blue, enabled: canNavigate) {
+                            if canNavigate { path.append(.nav) } else { showNeedBoard = true }
+                        }
+                        tile("Kết nối board", "dot.radiowaves.left.and.right", .green) { path.append(.connect) }
+                        tile("Cài đặt", "gearshape.fill", .gray) { path.append(.settings) }
+                        tile("Tin nhắn & nhạc", "bell.badge.fill", .orange, enabled: false, badge: "Sắp có") {}
+                        if dev.unlocked {
+                            tile("Dev mode", "hammer.fill", .purple) { path.append(.dev) }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    Text("Phiên bản \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?")")
+                        .font(.caption2).foregroundStyle(.secondary).padding(.top, 8)
+                }
+                .padding(.bottom, 24)
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationBarHidden(true)
+            .navigationDestination(for: Route.self) { r in
+                switch r {
+                case .nav: ContentView()
+                case .connect: ConnectView()
+                case .settings: SettingsView()
+                case .dev: DevView()
+                }
+            }
+            .overlay(alignment: .top) {
+                if !toast.isEmpty {
+                    Text(toast)
+                        .font(.footnote.bold())
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.ultraThickMaterial, in: Capsule())
+                        .padding(.top, 8)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .alert("Chưa kết nối board", isPresented: $showNeedBoard) {
+                Button("Kết nối ngay") { path.append(.connect) }
+                Button("Để sau", role: .cancel) {}
+            } message: {
+                Text("Hãy kết nối với board TTS Dash trước khi dùng chức năng dẫn đường.")
+            }
+        }
+    }
+
+    // MARK: Thanh phan
+
+    private var header: some View {
+        ZStack {
+            Color.black
+            Image("Logo")
+                .resizable()
+                .scaledToFit()
+                .frame(maxHeight: 150)
+                .padding(.vertical, 28)
+                .contentShape(Rectangle())
+                .onTapGesture { logoTapped() }
+        }
+        .frame(maxWidth: .infinity)
+        .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 28, bottomTrailingRadius: 28))
+    }
+
+    private var statusCard: some View {
+        HStack(spacing: 12) {
+            Circle().fill(statusColor).frame(width: 12, height: 12)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(statusTitle).font(.headline)
+                Text(statusDetail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if !boardLinked {
+                Button("Kết nối") { path.append(.connect) }
+                    .buttonStyle(.borderedProminent).tint(.red).controlSize(.small)
+            }
+        }
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .padding(.horizontal, 16)
+    }
+
+    private var navigatingCard: some View {
+        Button { path.append(.nav) } label: {
+            HStack {
+                Image(systemName: "location.north.fill")
+                VStack(alignment: .leading) {
+                    Text("Đang dẫn đường").font(.headline)
+                    Text(nav.destination?.name ?? "").font(.caption).lineLimit(1)
+                }
+                Spacer()
+                Text("Quay lại bản đồ").font(.footnote.bold())
+            }
+            .foregroundStyle(.white)
+            .padding(14)
+            .background(Color.blue, in: RoundedRectangle(cornerRadius: 16))
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func tile(_ title: String, _ icon: String, _ color: Color, enabled: Bool = true,
+                      badge: String? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 52, height: 52)
+                    .background(color.gradient, in: RoundedRectangle(cornerRadius: 14))
+                Text(title).font(.headline).foregroundStyle(.primary)
+                if let b = badge {
+                    Text(b).font(.caption2.bold()).foregroundStyle(.secondary)
+                } else {
+                    Text(" ").font(.caption2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+            .opacity(enabled ? 1 : 0.5)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled && badge != nil)
+    }
+
+    private var statusColor: Color {
+        if boardLinked { return .green }
+        if dev.trial { return .orange }
+        return .red
+    }
+
+    private var statusTitle: String {
+        if wifi.isReady { return "Đã kết nối PC giả lập (Wi-Fi)" }
+        if ble.link == .ready { return "Đã kết nối \(ble.boardName)" }
+        if dev.trial { return "Chế độ dùng thử" }
+        return "Chưa kết nối board"
+    }
+
+    private var statusDetail: String {
+        if boardLinked { return "Sẵn sàng dẫn đường" }
+        if dev.trial { return "Không có board, dữ liệu chỉ ghi vào nhật ký" }
+        switch ble.link {
+        case .scanning: return "Đang tìm board gần đây..."
+        case .connecting, .discovering, .authenticating: return "Đang kết nối..."
+        case .wrongPassword: return "Sai mật khẩu kết nối"
+        default: return "Bật nguồn board rồi bấm Kết nối"
+        }
+    }
+
+    private func logoTapped() {
+        let now = Date()
+        taps = now.timeIntervalSince(lastTap) < 2.0 ? taps + 1 : 1
+        lastTap = now
+        if taps >= 10 {
+            taps = 0
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            if !dev.unlocked {
+                dev.unlocked = true
+                AppLog.shared.add("APP", "Đã bật Dev mode")
+                showToast("Đã bật Dev mode")
+            }
+            path.append(.dev)
+        } else if taps >= 5 && !dev.unlocked {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            showToast("Còn \(10 - taps) lần nữa để bật Dev mode")
+        }
+    }
+
+    private func showToast(_ t: String) {
+        withAnimation { toast = t }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+            withAnimation { if toast == t { toast = "" } }
+        }
+    }
+}

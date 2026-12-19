@@ -10,8 +10,7 @@ struct SettingsView: View {
     private var connected: Bool { ble.link == .ready }
 
     var body: some View {
-        NavigationStack {
-            Form {
+        Form {
                 Section("Kết nối board") {
                     HStack {
                         Text("Trạng thái")
@@ -102,7 +101,7 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Cài đặt")
-        }
+            .navigationBarTitleDisplayMode(.inline)
     }
 
     private var statusText: String {
