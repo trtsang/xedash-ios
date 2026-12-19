@@ -19,15 +19,19 @@ struct DevView: View {
             }
 
             Section {
-                TextField("IP máy tính, vd 192.168.1.20", text: $wifi.host)
+                TextField("IP máy tính 1, vd 192.168.1.20", text: $wifi.host)
+                    .keyboardType(.numbersAndPunctuation)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                TextField("IP máy tính 2 (dự phòng)", text: $wifi.host2)
                     .keyboardType(.numbersAndPunctuation)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                 if wifi.isReady {
                     Button("Ngắt kết nối Wi-Fi", role: .destructive) { wifi.disconnect() }
                 } else {
-                    Button("Kết nối qua Wi-Fi") { wifi.connect(to: wifi.host) }
-                        .disabled(wifi.host.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Kết nối qua Wi-Fi") { wifi.connect() }
+                        .disabled(wifi.host.trimmingCharacters(in: .whitespaces).isEmpty && wifi.host2.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
                 if !wifi.status.isEmpty {
                     Text(wifi.status).font(.footnote).foregroundStyle(wifi.isReady ? .green : .orange)
@@ -35,7 +39,7 @@ struct DevView: View {
             } header: {
                 Text("Thử nghiệm qua Wi-Fi (bản PC giả lập board)")
             } footer: {
-                Text("iPhone và máy tính dùng chung Wi-Fi, nhập địa chỉ IP hiện trong cửa sổ TTS Dash trên máy tính (cổng 8765).")
+                Text("iPhone và máy tính dùng chung Wi-Fi, nhập địa chỉ IP hiện trong cửa sổ TTS Dash trên máy tính (cổng 8765). Có thể nhập 2 IP (vd mạng nhà và mạng iPhone phát ra): app thử cả hai cùng lúc, IP nào thông thì dùng.")
             }
 
             Section {
