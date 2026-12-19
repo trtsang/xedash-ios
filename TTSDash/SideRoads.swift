@@ -12,6 +12,7 @@ final class SideRoadStore {
     private var loading = false
     private var lastLoad = Date.distantPast
     private var failedAt = Date.distantPast
+    private var failStreak = 0   // so lan tai loi lien tiep (tang thoi gian cho de khong don dap may chu Overpass mien phi)
     private let radius = 650.0
     private(set) var lastError = ""
     private(set) var generation = 0   // tang moi lan tai thanh cong
@@ -29,8 +30,10 @@ final class SideRoadStore {
     /// hoac sau 5 phut. Khong chan. `force` bo qua dieu kien khoang cach (dung khi chon tuyen de tai truoc).
     func ensureLoaded(near c: CLLocationCoordinate2D) {
         lock.lock()
-        let fresh = (center.map { Geo.distance($0, c) < 150 } ?? false) && Date().timeIntervalSince(lastLoad) < 300
-        let skip = loading || Date().timeIntervalSince(failedAt) < 8 || fresh
+        // Tai lai khi xe di xa tam > 300 m (ban kinh 650 m nen phia truoc luon con >= 350 m du lieu): it goi may chu hon, it bi gioi han toc do
+        let fresh = (center.map { Geo.distance($0, c) < 300 } ?? false) && Date().timeIntervalSince(lastLoad) < 300
+        let backoff = failStreak == 0 ? 0.0 : min(30.0, 5.0 * Double(1 << min(failStreak - 1, 3)))   // 5, 10, 20, 30 s
+        let skip = loading || Date().timeIntervalSince(failedAt) < backoff || fresh
         if !skip { loading = true }
         lock.unlock()
         if skip { return }
@@ -58,11 +61,14 @@ final class SideRoadStore {
                 self.lastLoad = Date()
                 self.generation += 1
                 self.lastError = ""
+                self.failStreak = 0
                 if let raw = res.raw { SideRoadStore.saveCache(raw, center: c) }
                 AppLog.shared.add("DUONG", "Tải OSM \(res.server): \(w.count) đường, \(res.waters.count) vùng nước, \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
             } else {
                 self.failedAt = Date()
-                self.lastError = res.error
+                self.failStreak += 1
+                // Con du lieu cu thi van dung, khong bao loi ra man hinh (chi ghi nhat ky)
+                self.lastError = (self.ways.isEmpty && self.waters.isEmpty) ? res.error : ""
             }
             self.lock.unlock()
         }
@@ -76,12 +82,15 @@ final class SideRoadStore {
         center = nil
         lastLoad = .distantPast
         failedAt = .distantPast
+        failStreak = 0
     }
 
     private static let servers = [
         "https://overpass-api.de/api/interpreter",
         "https://overpass.kumi.systems/api/interpreter",
         "https://overpass.private.coffee/api/interpreter",
+        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+        "https://overpass.openstreetmap.fr/api/interpreter",
     ]
 
     private struct FetchResult {
@@ -95,8 +104,11 @@ final class SideRoadStore {
     /// Goi tat ca may chu Overpass DONG THOI, lay ket qua dau tien thanh cong (truoc day thu lan luot, moi cai toi 9 s).
     private static func fetch(around c: CLLocationCoordinate2D, radius: Double) async -> FetchResult {
         let classes = "motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link"
-        let a = "(around:\(Int(radius)),\(c.latitude),\(c.longitude))"
-        let q = "[out:json][timeout:12];(way[\"highway\"~\"^(\(classes))$\"]\(a);way[\"natural\"=\"water\"]\(a);way[\"landuse\"=\"reservoir\"]\(a);relation[\"natural\"=\"water\"]\(a););out geom qt 2500;"
+        // Truy van theo khung toa do (bbox) nhanh hon va nhe hon "around": may chu it bi qua tai / het thoi gian
+        let dLat = radius / 110_540.0
+        let dLon = radius / (111_320.0 * max(0.2, cos(c.latitude * .pi / 180)))
+        let a = "(\(c.latitude - dLat),\(c.longitude - dLon),\(c.latitude + dLat),\(c.longitude + dLon))"
+        let q = "[out:json][timeout:10];(way[\"highway\"~\"^(\(classes))$\"]\(a);way[\"natural\"=\"water\"]\(a);way[\"landuse\"=\"reservoir\"]\(a);relation[\"natural\"=\"water\"]\(a););out geom qt 4000;"
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
         let body = ("data=" + (q.addingPercentEncoding(withAllowedCharacters: allowed) ?? q)).data(using: .utf8)
@@ -107,7 +119,7 @@ final class SideRoadStore {
                 group.addTask {
                     let host = URL(string: server)?.host ?? server
                     guard let url = URL(string: server) else { return (host, nil, "URL sai") }
-                    var req = URLRequest(url: url, timeoutInterval: 8)
+                    var req = URLRequest(url: url, timeoutInterval: 12)
                     req.httpMethod = "POST"
                     req.setValue("TTSDash/0.7 (xe dien, man hinh phu)", forHTTPHeaderField: "User-Agent")
                     req.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
@@ -133,7 +145,12 @@ final class SideRoadStore {
                     group.cancelAll()
                     return
                 }
-                res.error = "\(host): \(err.isEmpty ? "du lieu la" : err)"
+                if let data = data {   // may chu tra ve cai gi do khong dung (trang loi, ket qua cat cut do het thoi gian...): ghi lai de chan doan
+                    let snip = (String(data: data.prefix(120), encoding: .utf8) ?? "").replacingOccurrences(of: "\n", with: " ")
+                    res.error = "\(host): du lieu khong dung (\(snip))"
+                } else {
+                    res.error = "\(host): \(err.isEmpty ? "loi khong ro" : err)"
+                }
                 AppLog.shared.add("LOI", "Overpass \(res.error)")
             }
         }
@@ -144,6 +161,9 @@ final class SideRoadStore {
     fileprivate static func parse(_ data: Data) -> (roads: [RoadWay], waters: [[CLLocationCoordinate2D]])? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let els = root["elements"] as? [[String: Any]] else { return nil }
+        // Overpass het thoi gian / het bo nho van tra HTTP 200 kem ket qua CAT CUT trong "remark": bo, dung de ve se ra duong thieu / linh tinh
+        if let remark = (root["remark"] as? String)?.lowercased(),
+           remark.contains("error") || remark.contains("timed out") || remark.contains("out of memory") { return nil }
         var roads: [RoadWay] = []
         var waters: [[CLLocationCoordinate2D]] = []
         for e in els {
