@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Man hinh ket noi board: cap quyen Bluetooth, quet, chon board, nhap mat khau.
 struct ConnectView: View {
+    @AppStorage("appLang") private var appLang = "vi"   // doc de giao dien dung lai khi doi ngon ngu
     @EnvironmentObject var ble: BLEManager
     @Environment(\.dismiss) private var dismiss
     @State private var passwordInput = ""
@@ -104,7 +105,7 @@ struct ConnectView: View {
     }
 
     private func step(text: String) -> some View {
-        Text(text)
+        Text(L(text))
             .font(.subheadline)
             .multilineTextAlignment(.center)
             .foregroundStyle(.gray)

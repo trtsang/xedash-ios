@@ -8,6 +8,7 @@ struct TTSDashApp: App {
     @StateObject private var nav = Navigator()
     @StateObject private var loc = LocationService()
     @AppStorage("appTheme") private var appTheme = 0
+    @AppStorage("appLang") private var appLang = "vi"
     @Environment(\.scenePhase) private var scenePhase
 
     private var scheme: ColorScheme? {
@@ -26,6 +27,7 @@ struct TTSDashApp: App {
                 .environmentObject(nav)
                 .environmentObject(loc)
                 .preferredColorScheme(scheme)
+                .environment(\.locale, Locale(identifier: appLang))
                 .onAppear { wire() }
                 .onChange(of: scenePhase) { _, p in AppLog.shared.markCleanExit(p != .active) }
                 .onChange(of: ble.link) { _, new in AppLog.shared.add("BLE", "trạng thái: \(new)") }

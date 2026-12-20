@@ -26,7 +26,7 @@ final class WifiLink: ObservableObject {
         UserDefaults.standard.set(host.trimmingCharacters(in: .whitespaces), forKey: "wifiHost")
         UserDefaults.standard.set(host2.trimmingCharacters(in: .whitespaces), forKey: "wifiHost2")
         disconnect()
-        status = "Đang kết nối tới \(hosts.joined(separator: " / "))..."
+        status = Lf("Đang kết nối tới %@...", hosts.joined(separator: " / "))
         for h in hosts {
             let c = NWConnection(host: NWEndpoint.Host(h), port: port, using: .tcp)
             trying[h] = c
@@ -40,7 +40,7 @@ final class WifiLink: ObservableObject {
                         for (k, other) in self.trying where k != h { other.cancel() }
                         self.trying = [h: c]
                         self.isReady = true
-                        self.status = "Đã kết nối tới PC \(h)"
+                        self.status = Lf("Đã kết nối tới PC %@", h)
                     case .waiting(let e):
                         guard self.conn == nil else { return }
                         self.notes[h] = e.localizedDescription
@@ -49,7 +49,7 @@ final class WifiLink: ObservableObject {
                         if self.conn === c {
                             self.conn = nil
                             self.isReady = false
-                            self.status = "Mất kết nối tới PC \(h): \(e.localizedDescription)"
+                            self.status = Lf("Mất kết nối tới PC %@: %@", h, e.localizedDescription)
                         } else if self.conn == nil {
                             self.notes[h] = e.localizedDescription
                             self.refreshWaiting()
@@ -69,8 +69,8 @@ final class WifiLink: ObservableObject {
     }
 
     private func refreshWaiting() {
-        let list = trying.keys.sorted().map { "\($0) (\(notes[$0] ?? "đang thử"))" }.joined(separator: "; ")
-        status = "Chưa tới được PC: \(list). Kiểm tra: cùng Wi-Fi, đúng IP, đã bấm Cho phép ở tường lửa Windows."
+        let list = trying.keys.sorted().map { "\($0) (\(notes[$0] ?? L("đang thử")))" }.joined(separator: "; ")
+        status = Lf("Chưa tới được PC: %@. Kiểm tra: cùng Wi-Fi, đúng IP, đã bấm Cho phép ở tường lửa Windows.", list)
     }
 
     func disconnect() {

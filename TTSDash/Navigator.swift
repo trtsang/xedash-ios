@@ -60,10 +60,10 @@ final class Navigator: ObservableObject {
     func computeRoute(from start: CLLocationCoordinate2D?) async {
         guard let dest = destination else { return }
         guard let start = start else {
-            message = "Chưa có vị trí GPS. Đợi một chút rồi thử lại."
+            message = L("Chưa có vị trí GPS. Đợi một chút rồi thử lại.")
             return
         }
-        message = "Đang tính đường..."
+        message = L("Đang tính đường...")
         AppLog.shared.add("TUYEN", "Bắt đầu tính đường tới \"\(dest.name ?? "?")\" (cách \(safeInt(Geo.distance(start, dest.placemark.coordinate) / 1000)) km đường chim bay)")
         let ud = UserDefaults.standard
         let avoidHighway = ud.bool(forKey: "avoidHighway")
@@ -87,14 +87,14 @@ final class Navigator: ObservableObject {
                 AppLog.shared.add("TUYEN", "Tránh: cao tốc=\(avoidHighway), trạm thu phí=\(avoidToll)")
                 found = try? await MKDirections(request: makeRequest(avoid: true)).calculate()
                 if found?.routes.first == nil {   // khong co duong nao tranh duoc: tinh lai binh thuong va bao cho nguoi dung
-                    note = "Không có đường tránh được cao tốc / trạm thu phí, đang dùng đường thường."
+                    note = L("Không có đường tránh được cao tốc / trạm thu phí, đang dùng đường thường.")
                     AppLog.shared.add("TUYEN", note)
                     found = nil
                 }
             }
             if found == nil { found = try await MKDirections(request: makeRequest(avoid: false)).calculate() }
             guard let route = found?.routes.first else {
-                message = "Không tìm thấy đường đi."
+                message = L("Không tìm thấy đường đi.")
                 return
             }
             AppLog.shared.add("TUYEN", "MapKit trả về tuyến \(safeInt(route.distance / 1000)) km, \(route.steps.count) bước, \(route.polyline.pointCount) điểm")
@@ -110,7 +110,7 @@ final class Navigator: ObservableObject {
                 log.add("TUYEN", "#\(i + 1) +\(safeInt(m.along)) m  \"\(m.raw)\" → \(m.turn.label) | tên đường: \(m.street.isEmpty ? "(trống)" : m.street)")
             }
         } catch {
-            message = "Lỗi tính đường: \(error.localizedDescription)"
+            message = Lf("Lỗi tính đường: %@", error.localizedDescription)
         }
     }
 
@@ -203,7 +203,7 @@ final class Navigator: ObservableObject {
         let loc = CLLocation(coordinate: c, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
                              course: brg, speed: simSpeed, timestamp: Date())
         ingest(loc)
-        if simDist >= plan.total { message = "Mô phỏng đã đến nơi." }
+        if simDist >= plan.total { message = L("Mô phỏng đã đến nơi.") }
     }
 
     private func ingest(_ loc: CLLocation) {

@@ -4,6 +4,7 @@ struct SettingsView: View {
     @EnvironmentObject var ble: BLEManager
     @ObservedObject private var dev = DevSettings.shared
     @AppStorage("appTheme") private var appTheme = 0
+    @AppStorage("appLang") private var appLang = "vi"
     @AppStorage("boardPassword") private var savedPassword = "0000"
     @AppStorage("avoidHighway") private var avoidHighway = false
     @AppStorage("avoidToll") private var avoidToll = false
@@ -85,6 +86,10 @@ struct SettingsView: View {
                 }
 
                 Section("Giao diện") {
+                    Picker("Ngôn ngữ", selection: $appLang) {
+                        Text(verbatim: "Tiếng Việt").tag("vi")
+                        Text(verbatim: "English").tag("en")
+                    }
                     Picker("Giao diện app", selection: $appTheme) {
                         Text("Theo hệ thống").tag(0)
                         Text("Sáng").tag(1)
@@ -126,12 +131,12 @@ struct SettingsView: View {
 
     private var statusText: String {
         switch ble.link {
-        case .ready: return "Đã kết nối \(ble.boardName)"
-        case .scanning: return "Đang quét"
-        case .connecting, .discovering: return "Đang kết nối"
-        case .authenticating: return "Đang xác thực"
-        case .wrongPassword: return "Sai mật khẩu"
-        case .idle: return "Chưa kết nối"
+        case .ready: return Lf("Đã kết nối %@", ble.boardName)
+        case .scanning: return L("Đang quét")
+        case .connecting, .discovering: return L("Đang kết nối")
+        case .authenticating: return L("Đang xác thực")
+        case .wrongPassword: return L("Sai mật khẩu")
+        case .idle: return L("Chưa kết nối")
         }
     }
 }

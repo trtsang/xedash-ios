@@ -7,6 +7,7 @@ enum Route: Hashable {
 
 /// Man hinh chinh: logo (bam 10 lan de mo Dev mode), trang thai ket noi, menu chuc nang.
 struct HomeView: View {
+    @AppStorage("appLang") private var appLang = "vi"   // doc de giao dien dung lai khi doi ngon ngu
     @EnvironmentObject var ble: BLEManager
     @EnvironmentObject var wifi: WifiLink
     @EnvironmentObject var nav: Navigator
@@ -135,9 +136,9 @@ struct HomeView: View {
                     .foregroundStyle(.white)
                     .frame(width: 52, height: 52)
                     .background(color.gradient, in: RoundedRectangle(cornerRadius: 14))
-                Text(title).font(.headline).foregroundStyle(.primary)
+                Text(L(title)).font(.headline).foregroundStyle(.primary)
                 if let b = badge {
-                    Text(b).font(.caption2.bold()).foregroundStyle(.secondary)
+                    Text(L(b)).font(.caption2.bold()).foregroundStyle(.secondary)
                 } else {
                     Text(" ").font(.caption2)
                 }
@@ -158,20 +159,20 @@ struct HomeView: View {
     }
 
     private var statusTitle: String {
-        if wifi.isReady { return "Đã kết nối PC giả lập (Wi-Fi)" }
-        if ble.link == .ready { return "Đã kết nối \(ble.boardName)" }
-        if dev.trial { return "Chế độ dùng thử" }
-        return "Chưa kết nối board"
+        if wifi.isReady { return L("Đã kết nối PC giả lập (Wi-Fi)") }
+        if ble.link == .ready { return Lf("Đã kết nối %@", ble.boardName) }
+        if dev.trial { return L("Chế độ dùng thử") }
+        return L("Chưa kết nối board")
     }
 
     private var statusDetail: String {
-        if boardLinked { return "Sẵn sàng dẫn đường" }
-        if dev.trial { return "Không có board, dữ liệu chỉ ghi vào nhật ký" }
+        if boardLinked { return L("Sẵn sàng dẫn đường") }
+        if dev.trial { return L("Không có board, dữ liệu chỉ ghi vào nhật ký") }
         switch ble.link {
-        case .scanning: return "Đang tìm board gần đây..."
-        case .connecting, .discovering, .authenticating: return "Đang kết nối..."
-        case .wrongPassword: return "Sai mật khẩu kết nối"
-        default: return "Bật nguồn board rồi bấm Kết nối"
+        case .scanning: return L("Đang tìm board gần đây...")
+        case .connecting, .discovering, .authenticating: return L("Đang kết nối...")
+        case .wrongPassword: return L("Sai mật khẩu kết nối")
+        default: return L("Bật nguồn board rồi bấm Kết nối")
         }
     }
 
@@ -185,12 +186,12 @@ struct HomeView: View {
             if !dev.unlocked {
                 dev.unlocked = true
                 AppLog.shared.add("APP", "Đã bật Dev mode")
-                showToast("Đã bật Dev mode")
+                showToast(L("Đã bật Dev mode"))
             }
             path.append(.dev)
         } else if taps >= 5 && !dev.unlocked {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            showToast("Còn \(10 - taps) lần nữa để bật Dev mode")
+            showToast(Lf("Còn %lld lần nữa để bật Dev mode", 10 - taps))
         }
     }
 

@@ -128,7 +128,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        info = "Không kết nối được: \(error?.localizedDescription ?? "lỗi không rõ")"
+        info = Lf("Không kết nối được: %@", error?.localizedDescription ?? L("lỗi không rõ"))
         retryIfWanted()
     }
 
@@ -151,7 +151,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard let svc = peripheral.services?.first(where: { $0.uuid == BLEID.service }) else {
-            info = "Thiết bị này không phải board TTS Dash."
+            info = L("Thiết bị này không phải board TTS Dash.")
             return
         }
         peripheral.discoverCharacteristics([BLEID.nav, BLEID.config], for: svc)
@@ -165,7 +165,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         if navChar != nil && cfgChar != nil {
             authenticate()
         } else {
-            info = "Thiếu characteristic trên board (firmware cũ?)."
+            info = L("Thiếu characteristic trên board (firmware cũ?).")
         }
     }
 
@@ -192,17 +192,17 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func setBoardName(_ name: String) {
         let ascii = Array(name.utf8)
         guard (1...20).contains(ascii.count), ascii.allSatisfy({ $0 >= 0x20 && $0 < 0x7F }) else {
-            info = "Tên phải gồm 1 đến 20 ký tự không dấu."
+            info = L("Tên phải gồm 1 đến 20 ký tự không dấu.")
             return
         }
-        info = "Đã gửi tên mới. Board sẽ khởi động lại, app tự kết nối lại."
+        info = L("Đã gửi tên mới. Board sẽ khởi động lại, app tự kết nối lại.")
         sendConfig(0x11, ascii)
     }
 
     func setBoardPassword(_ pw: String) {
         let ascii = Array(pw.utf8)
         guard (4...16).contains(ascii.count), ascii.allSatisfy({ $0 >= 0x20 && $0 < 0x7F }) else {
-            info = "Mật khẩu phải gồm 4 đến 16 ký tự không dấu."
+            info = L("Mật khẩu phải gồm 4 đến 16 ký tự không dấu.")
             return
         }
         pendingPassword = pw
@@ -211,7 +211,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
     func setBoardTheme(_ v: Int) {
         boardTheme = v
-        info = "Board sẽ khởi động lại để đổi giao diện."
+        info = L("Board sẽ khởi động lại để đổi giao diện.")
         sendConfig(0x13, [UInt8(v == 0 ? 0 : 1)])
     }
 
@@ -223,13 +223,13 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         guard characteristic.uuid == BLEID.config else { return }
         if let error = error {
-            info = "Ghi cấu hình lỗi: \(error.localizedDescription)"
+            info = Lf("Ghi cấu hình lỗi: %@", error.localizedDescription)
             return
         }
         if pendingCmd == 0x12, let pw = pendingPassword {
             UserDefaults.standard.set(pw, forKey: "boardPassword")
             pendingPassword = nil
-            info = "Đã đổi mật khẩu kết nối."
+            info = L("Đã đổi mật khẩu kết nối.")
         }
         peripheral.readValue(for: characteristic)
     }

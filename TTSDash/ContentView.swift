@@ -2,6 +2,7 @@ import MapKit
 import SwiftUI
 
 struct ContentView: View {
+    @AppStorage("appLang") private var appLang = "vi"   // doc de giao dien dung lai khi doi ngon ngu
     @EnvironmentObject private var loc: LocationService
     @EnvironmentObject private var ble: BLEManager
     @EnvironmentObject private var wifi: WifiLink
@@ -47,7 +48,7 @@ struct ContentView: View {
                 MapPolyline(coordinates: plan.displayCoords).stroke(.blue, lineWidth: 6)
             }
             if let dest = nav.destination {
-                Marker(dest.name ?? "Đích", coordinate: dest.placemark.coordinate)
+                Marker(dest.name ?? L("Đích"), coordinate: dest.placemark.coordinate)
             }
             if dev.unlocked && dev.showOSM {
                 ForEach(Array(nav.osmWaters.enumerated()), id: \.offset) { _, ring in
@@ -133,7 +134,7 @@ struct ContentView: View {
                         }
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(item.name ?? "Không tên").font(.headline).foregroundStyle(.primary)
+                            Text(item.name ?? L("Không tên")).font(.headline).foregroundStyle(.primary)
                             Text(item.placemark.title ?? "").font(.caption).foregroundStyle(.secondary)
                                 .lineLimit(2)
                         }
@@ -160,7 +161,7 @@ struct ContentView: View {
         }
         let res = try? await MKLocalSearch(request: req).start()
         results = res?.mapItems ?? []
-        if results.isEmpty { nav.message = "Không tìm thấy kết quả cho \"\(q)\"." } else { nav.message = "" }
+        if results.isEmpty { nav.message = Lf("Không tìm thấy kết quả cho \"%@\".", q) } else { nav.message = "" }
     }
 
     // MARK: Bang duoi
@@ -249,8 +250,9 @@ struct ContentView: View {
     private var statusLine: String {
         let speed = safeInt(nav.currentSpeedKmh)
         let linked = ble.link == .ready || wifi.isReady
-        let boardText = linked ? "đã gửi \(nav.sentCount) gói tới board" : "chưa kết nối board (chỉ xem thử)"
-        return "Tốc độ \(speed) km/h • " + boardText + " • bản đồ \(nav.mapPointCount) điểm • đường nhánh \(nav.sideRoadCount)" + (nav.sideStatus.isEmpty ? "" : " (lỗi tải: \(nav.sideStatus))")
+        let boardText = linked ? Lf("đã gửi %lld gói tới board", nav.sentCount) : L("chưa kết nối board (chỉ xem thử)")
+        let err = nav.sideStatus.isEmpty ? "" : Lf(" (lỗi tải: %@)", nav.sideStatus)
+        return Lf("Tốc độ %lld km/h • %@ • bản đồ %lld điểm • đường nhánh %lld", speed, boardText, nav.mapPointCount, nav.sideRoadCount) + err
     }
 
     private func distanceText(_ m: Double) -> String {
