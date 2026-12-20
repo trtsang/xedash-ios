@@ -32,7 +32,7 @@ private val EN = mapOf(
     "Đã kết nối" to "Connected", "Đang quét" to "Scanning", "Đang kết nối" to "Connecting", "Đang xác thực" to "Authenticating",
     "Sai mật khẩu" to "Wrong password", "Chưa kết nối" to "Not connected", "Trạng thái" to "Status",
     // Cai dat
-    "Kết nối board " to "Board connection", "Tên thiết bị" to "Device name",
+    "Kết nối board" to "Connect board", "Tên thiết bị" to "Device name",
     "Tên mới (1-20 ký tự không dấu)" to "New name (1-20 characters, no accents)", "Đổi tên thiết bị" to "Rename device",
     "Board sẽ tự khởi động lại và quảng bá tên mới. Cần đang kết nối." to "The board will restart and advertise the new name. Must be connected.",
     "Mật khẩu kết nối" to "Pairing password", "Mật khẩu mới (4-16 ký tự không dấu)" to "New password (4-16 characters, no accents)",
@@ -76,6 +76,16 @@ private val EN = mapOf(
     "Không có" to "None", "Đi thẳng" to "Go straight", "Rẽ trái" to "Turn left", "Rẽ phải" to "Turn right",
     "Chếch trái" to "Bear left", "Chếch phải" to "Bear right", "Quay đầu" to "U-turn", "Đến nơi" to "Arrive",
     "Đóng" to "Close",
+    "Quét và kết nối lại" to "Scan and reconnect", "Cấp quyền Bluetooth" to "Allow Bluetooth", "Dẫn đường" to "Navigate",
+    "Không bắt buộc: bạn có thể thoát app hoặc khóa màn hình, app vẫn chạy nền nhờ dịch vụ nền (có thông báo trên thanh trạng thái), nhận GPS và gửi chỉ dẫn tới board." to
+        "Optional: you can leave the app or lock the screen; it keeps running through a background service (with a status-bar notification), reads GPS and sends guidance to the board.",
+    "Áp dụng cho lần tính đường tiếp theo (chọn lại đích hoặc dừng rồi dẫn đường lại). Valhalla chỉ ưu tiên tránh chứ không bắt buộc. Xe máy điện thường không được đi cao tốc nên nên bật." to
+        "Applies to the next route calculation (pick the destination again, or stop and restart navigation). The router only prefers avoiding, it does not guarantee it. Electric scooters are usually not allowed on highways, so turn it on.",
+    "Mặc định 0000. Nếu sửa ô cuối cùng thì lần kết nối sau app dùng mật khẩu đó. Hãy đổi mật khẩu mặc định." to
+        "Default is 0000. If you edit the last field, the app uses that password on the next connection. Please change the default password.",
+    "Board hiện pop-up tin nhắn (SMS, Messenger, Zalo, Telegram, WhatsApp, Viber…) và cuộc gọi đến có nút Nghe / Từ chối, đồng thời điều khiển nhạc đang phát. App cần quyền đọc thông báo. Android 13 trở lên: nếu hệ thống chặn, vào Cài đặt > Ứng dụng > TTS Dash > ⋮ > Cho phép cài đặt bị hạn chế, rồi cấp lại quyền." to
+        "The board shows pop-ups for messages (SMS, Messenger, Zalo, Telegram, WhatsApp, Viber…) and incoming calls with Answer / Decline buttons, and controls the music that is playing. The app needs notification access. On Android 13+, if the system blocks it, go to Settings > Apps > TTS Dash > ⋮ > Allow restricted settings, then grant access again.",
+    "Tên thiết bị" to "Device name", "Tên mới (1-20 ký tự không dấu)" to "New name (1-20 characters, no accents)",
     "Đích" to "Destination", "Không tên" to "Unnamed", "Cấp quyền vị trí" to "Allow location",
     "Mở cài đặt" to "Open settings", "Cấp quyền" to "Grant",
 )

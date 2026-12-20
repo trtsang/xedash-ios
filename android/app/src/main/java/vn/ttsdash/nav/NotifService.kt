@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class NotifService : NotificationListenerService() {
     companion object {
         @Volatile var instance: NotifService? = null
-        @Volatile var connected = false
+        val connectedFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
 
         private val MESSAGING = setOf(
             "com.google.android.apps.messaging", "com.android.mms", "com.samsung.android.messaging",
@@ -65,7 +65,7 @@ class NotifService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         instance = this
-        connected = true
+        connectedFlow.value = true
         BleLink.onAction = { d -> onBoardAction(d) }
         try {
             msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
@@ -80,7 +80,7 @@ class NotifService : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
-        connected = false
+        connectedFlow.value = false
         main.removeCallbacks(periodic)
         try { msm?.removeOnActiveSessionsChangedListener(sessionsListener) } catch (_: Exception) { }
         try { controller?.unregisterCallback(controllerCb) } catch (_: Exception) { }

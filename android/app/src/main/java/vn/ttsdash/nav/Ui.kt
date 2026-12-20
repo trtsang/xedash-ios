@@ -2,41 +2,49 @@ package vn.ttsdash.nav
 
 import android.content.Intent
 import android.provider.Settings
-import android.view.WindowManager
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -51,17 +59,25 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.BoundingBox
@@ -69,42 +85,48 @@ import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+
+// Bang mau giong iOS
+private val IBlue = Color(0xFF007AFF)
+private val IGreen = Color(0xFF34C759)
+private val IGray = Color(0xFF8E8E93)
+private val IOrange = Color(0xFFFF9500)
+private val IRed = Color(0xFFFF3B30)
 
 @Composable
 fun AppTheme(mode: Int, content: @Composable () -> Unit) {
     val dark = when (mode) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }
-    MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme(), content = content)
+    val scheme = if (dark) darkColorScheme(
+        primary = IBlue, background = Color.Black, surface = Color(0xFF1C1C1E), onBackground = Color.White, onSurface = Color.White,
+        surfaceVariant = Color(0xFF2C2C2E), error = IRed,
+    ) else lightColorScheme(
+        primary = IBlue, background = Color(0xFFF2F2F7), surface = Color.White, onBackground = Color.Black, onSurface = Color.Black,
+        surfaceVariant = Color(0xFFE5E5EA), error = IRed,
+    )
+    MaterialTheme(colorScheme = scheme, content = content)
 }
+
+enum class Screen { HOME, NAV, CONNECT, SETTINGS }
 
 @Composable
 fun RootScreen(granted: Boolean, askPermissions: () -> Unit) {
-    var tab by remember { mutableIntStateOf(0) }
-    val keepAwake by NavEngine.isNavigating.collectAsState()
+    var screen by remember { mutableStateOf(Screen.HOME) }
+    val navigating by NavEngine.isNavigating.collectAsState()
     val view = LocalView.current
-    DisposableEffect(keepAwake) {
-        val on = keepAwake && Prefs.keepAwake
-        if (on) view.keepScreenOn = true
+    DisposableEffect(navigating) {
+        if (navigating && Prefs.keepAwake) view.keepScreenOn = true
         onDispose { view.keepScreenOn = false }
     }
-    Scaffold(
-        bottomBar = {
-            NavigationBar {
-                NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Text("🧭") }, label = { Text(L("Dẫn đường")) })
-                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Text("🔗") }, label = { Text(L("Kết nối board")) })
-                NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Text("⚙") }, label = { Text(L("Cài đặt")) })
-            }
-        },
-    ) { pad ->
-        Surface(Modifier.fillMaxSize().padding(pad)) {
+    BackHandler(enabled = screen != Screen.HOME) { screen = Screen.HOME }
+    Scaffold(containerColor = MaterialTheme.colorScheme.background) { pad ->
+        Box(Modifier.fillMaxSize().padding(pad)) {
             if (!granted) {
                 PermissionGate(askPermissions)
-            } else when (tab) {
-                0 -> NavigateScreen(goConnect = { tab = 1 })
-                1 -> ConnectScreen()
-                else -> SettingsScreen()
+            } else when (screen) {
+                Screen.HOME -> HomeScreen { screen = it }
+                Screen.NAV -> NavigateScreen(back = { screen = Screen.HOME })
+                Screen.CONNECT -> ConnectScreen(back = { screen = Screen.HOME })
+                Screen.SETTINGS -> SettingsScreen(back = { screen = Screen.HOME })
             }
         }
     }
@@ -116,7 +138,7 @@ fun PermissionGate(ask: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(L("Cấp quyền Bluetooth và vị trí"), fontSize = 20.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
-        Text(L("Ứng dụng cần Bluetooth để nói chuyện với board trên xe."))
+        Text(L("Ứng dụng cần Bluetooth để nói chuyện với board trên xe."), textAlign = TextAlign.Center)
         Spacer(Modifier.height(16.dp))
         Button(onClick = ask) { Text(L("Cấp quyền")) }
         TextButton(onClick = {
@@ -125,11 +147,143 @@ fun PermissionGate(ask: () -> Unit) {
     }
 }
 
+// ============================ Man hinh chinh ============================
+
+@Composable
+private fun Tile(title: String, symbol: String, color: Color, modifier: Modifier, enabled: Boolean = true, badge: String? = null, onClick: () -> Unit) {
+    Column(
+        modifier
+            .alpha(if (enabled) 1f else 0.5f)
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(14.dp),
+    ) {
+        Box(
+            Modifier.size(52.dp).clip(RoundedCornerShape(14.dp))
+                .background(Brush.verticalGradient(listOf(color.copy(alpha = 0.78f), color))),
+            contentAlignment = Alignment.Center,
+        ) { Text(symbol, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.SemiBold) }
+        Spacer(Modifier.height(10.dp))
+        Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+        Text(badge ?: " ", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = IGray)
+    }
+}
+
+@Composable
+fun HomeScreen(go: (Screen) -> Unit) {
+    val ctx = LocalContext.current
+    val link by BleLink.link.collectAsState()
+    val name by BleLink.boardName.collectAsState()
+    val navigating by NavEngine.isNavigating.collectAsState()
+    val dest by NavEngine.destination.collectAsState()
+    val listenerOn by NotifService.connectedFlow.collectAsState()
+    val ready = link == LinkState.READY
+    var showNeed by remember { mutableStateOf(false) }
+
+    val statusColor = if (ready) IGreen else IRed
+    val statusTitle = if (ready) Lf("Đã kết nối %s", name) else L("Chưa kết nối board")
+    val statusDetail = if (ready) L("Sẵn sàng dẫn đường") else when (link) {
+        LinkState.SCANNING -> L("Đang tìm board gần đây...")
+        LinkState.CONNECTING, LinkState.DISCOVERING, LinkState.AUTHENTICATING -> L("Đang kết nối...")
+        LinkState.WRONG_PASSWORD -> L("Sai mật khẩu kết nối")
+        else -> L("Bật nguồn board rồi bấm Kết nối")
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        // Dau trang: logo tren nen den, goc duoi bo tron
+        Box(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp)).background(Color.Black),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painterResource(R.drawable.logo), contentDescription = null, contentScale = ContentScale.Fit,
+                modifier = Modifier.heightIn(max = 190.dp).padding(vertical = 28.dp),
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+
+        // The trang thai
+        Row(
+            Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surface).padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(12.dp).clip(CircleShape).background(statusColor))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(statusTitle, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(statusDetail, fontSize = 12.sp, color = IGray)
+            }
+            if (!ready) {
+                Button(
+                    onClick = { go(Screen.CONNECT) },
+                    colors = ButtonDefaults.buttonColors(containerColor = IRed),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    modifier = Modifier.defaultMinSize(minHeight = 32.dp),
+                ) { Text(L("Kết nối"), fontSize = 14.sp) }
+            }
+        }
+
+        if (navigating) {
+            Spacer(Modifier.height(16.dp))
+            Row(
+                Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(IBlue)
+                    .clickable { go(Screen.NAV) }.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("➤", color = Color.White, fontSize = 20.sp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(L("Đang dẫn đường"), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text(dest?.name ?: "", color = Color.White, fontSize = 12.sp, maxLines = 1)
+                }
+                Text(L("Quay lại bản đồ"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Tile(L("Dẫn đường"), "➤", IBlue, Modifier.weight(1f)) { if (ready) go(Screen.NAV) else showNeed = true }
+                Tile(L("Kết nối board"), "⇄", IGreen, Modifier.weight(1f)) { go(Screen.CONNECT) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Tile(L("Cài đặt"), "⚙\uFE0E", IGray, Modifier.weight(1f)) { go(Screen.SETTINGS) }
+                Tile(L("Tin nhắn & nhạc"), "✉\uFE0E", IOrange, Modifier.weight(1f),
+                    badge = if (listenerOn) L("Đã cấp quyền đọc thông báo") else L("Chưa cấp quyền đọc thông báo")) {
+                    ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
+        }
+        Text(
+            Lf("Phiên bản %s", BuildConfig.VERSION_NAME), fontSize = 11.sp, color = IGray,
+            modifier = Modifier.fillMaxWidth().padding(top = 16.dp), textAlign = TextAlign.Center,
+        )
+    }
+
+    if (showNeed) {
+        AlertDialog(
+            onDismissRequest = { showNeed = false },
+            title = { Text(L("Chưa kết nối board")) },
+            text = { Text(L("Hãy kết nối với board TTS Dash trước khi dùng chức năng dẫn đường.")) },
+            confirmButton = { TextButton(onClick = { showNeed = false; go(Screen.CONNECT) }) { Text(L("Kết nối ngay")) } },
+            dismissButton = { TextButton(onClick = { showNeed = false }) { Text(L("Để sau")) } },
+        )
+    }
+}
+
 // ============================ Dan duong ============================
 
 @Composable
-fun NavigateScreen(goConnect: () -> Unit) {
-    val link by BleLink.link.collectAsState()
+private fun Glass(modifier: Modifier = Modifier, shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(12.dp), content: @Composable () -> Unit) {
+    Box(modifier.clip(shape).background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))) { content() }
+}
+
+private fun distanceText(m: Double): String = if (m >= 1000) "%.1f km".format(m / 1000) else "${Math.round(m)} m"
+
+@Composable
+fun NavigateScreen(back: () -> Unit) {
     val plan by NavEngine.plan.collectAsState()
     val dest by NavEngine.destination.collectAsState()
     val nav by NavEngine.isNavigating.collectAsState()
@@ -137,6 +291,7 @@ fun NavigateScreen(goConnect: () -> Unit) {
     val pk by NavEngine.packet.collectAsState()
     val msg by NavEngine.message.collectAsState()
     val busy by NavEngine.busyRoute.collectAsState()
+    val off by NavEngine.offRoute.collectAsState()
     val cur by NavEngine.current.collectAsState()
     val head by NavEngine.heading.collectAsState()
     val fix by Tracker.last.collectAsState()
@@ -144,308 +299,154 @@ fun NavigateScreen(goConnect: () -> Unit) {
 
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<PlaceHit>>(emptyList()) }
-    var searchMsg by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
-    var askedConnect by remember { mutableStateOf(false) }
+    var recenter by remember { mutableIntStateOf(0) }
 
     fun doSearch() {
         val q = query.trim()
         if (q.isEmpty()) return
         searching = true
-        searchMsg = ""
+        NavEngine.message.value = ""
         scope.launch {
             try {
                 val near = Tracker.last.value?.ll
                 val hits = withContext(Dispatchers.IO) { OsmApi.search(q, near) }
                 results = hits
-                if (hits.isEmpty()) searchMsg = Lf("Không tìm thấy kết quả cho \"%s\".", q)
+                if (hits.isEmpty()) NavEngine.message.value = Lf("Không tìm thấy kết quả cho \"%s\".", q)
             } catch (e: Exception) {
                 results = emptyList()
-                searchMsg = Lf("Lỗi tìm kiếm: %s", e.message ?: "")
+                NavEngine.message.value = Lf("Lỗi tìm kiếm: %s", e.message ?: "")
             }
             searching = false
         }
     }
 
     Box(Modifier.fillMaxSize()) {
-        OsmMap(plan, dest, cur ?: fix?.ll, head, nav, Modifier.fillMaxSize())
+        OsmMap(plan, dest, cur ?: fix?.ll, head, nav, recenter, Modifier.fillMaxSize())
 
-        Column(Modifier.fillMaxWidth().padding(10.dp)) {
-            if (link != LinkState.READY && !askedConnect) {
-                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(L("Chưa kết nối board"), Modifier.weight(1f))
-                        TextButton(onClick = goConnect) { Text(L("Kết nối ngay")) }
-                        TextButton(onClick = { askedConnect = true }) { Text(L("Để sau")) }
+        Column(Modifier.fillMaxSize().padding(horizontal = 10.dp).padding(top = 6.dp, bottom = 10.dp)) {
+            // Thanh tren
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Glass(shape = CircleShape, modifier = Modifier.size(44.dp).clickable { back() }) {
+                    Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Text("‹", fontSize = 28.sp, fontWeight = FontWeight.Bold) }
+                }
+                Spacer(Modifier.width(8.dp))
+                if (nav) {
+                    Glass(shape = RoundedCornerShape(50)) {
+                        Text(L("Đang dẫn đường"), fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp))
+                    }
+                } else {
+                    Glass(Modifier.weight(1f)) {
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("🔍", fontSize = 16.sp, modifier = Modifier.alpha(0.6f))
+                            TextField(
+                                value = query, onValueChange = { query = it }, singleLine = true,
+                                modifier = Modifier.weight(1f),
+                                placeholder = { Text(L("Tìm điểm đến (địa chỉ, quán, địa danh)"), fontSize = 14.sp, maxLines = 1) },
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { doSearch() }),
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                                ),
+                            )
+                            if (searching) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            else if (query.isNotEmpty()) {
+                                Text("✕", fontSize = 16.sp, color = IGray, modifier = Modifier.clickable { query = ""; results = emptyList() }.padding(8.dp))
+                            }
+                        }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
             }
+
+            // Ket qua tim kiem
+            if (results.isNotEmpty() && !nav) {
+                Spacer(Modifier.height(8.dp))
+                Glass(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
+                    LazyColumn {
+                        items(results) { r ->
+                            Column(Modifier.fillMaxWidth().clickable {
+                                results = emptyList()
+                                query = r.name
+                                NavEngine.setDestination(r)
+                                NavEngine.computeRoute(Tracker.last.value?.ll)
+                            }.padding(10.dp)) {
+                                Text(r.name.ifEmpty { L("Không tên") }, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text(r.address, fontSize = 12.sp, color = IGray, maxLines = 2)
+                            }
+                            HorizontalDivider(thickness = 0.5.dp)
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            // Nut ve vi tri hien tai
             if (!nav) {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(8.dp)) {
-                        OutlinedTextField(
-                            value = query, onValueChange = { query = it }, singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text(L("Tìm điểm đến (địa chỉ, quán, địa danh)")) },
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { doSearch() }),
-                            trailingIcon = { TextButton(onClick = { doSearch() }) { Text(if (searching) "…" else "🔍") } },
-                        )
-                        if (searchMsg.isNotEmpty()) Text(searchMsg, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.padding(4.dp))
-                        if (results.isNotEmpty()) {
-                            LazyColumn(Modifier.height((results.size.coerceAtMost(4) * 62).dp)) {
-                                items(results) { r ->
-                                    Column(Modifier.fillMaxWidth().clickable {
-                                        results = emptyList()
-                                        query = r.name
-                                        NavEngine.setDestination(r)
-                                        NavEngine.computeRoute(Tracker.last.value?.ll)
-                                    }.padding(8.dp)) {
-                                        Text(r.name.ifEmpty { L("Không tên") }, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                        Text(r.address, fontSize = 12.sp, maxLines = 1)
+                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.End) {
+                    Glass(shape = CircleShape, modifier = Modifier.size(44.dp).clickable { recenter++ }) {
+                        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Text("◎", fontSize = 22.sp, color = IBlue) }
+                    }
+                }
+            }
+
+            // Bang duoi
+            if (plan != null || msg.isNotEmpty() || busy) {
+                Glass(Modifier.fillMaxWidth(), RoundedCornerShape(16.dp)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (msg.isNotEmpty()) Text(msg, fontSize = 13.sp, color = IGray)
+                        if (busy) Text(L("Đang tính đường..."), fontSize = 14.sp)
+                        if (nav) {
+                            val p = pk
+                            if (p != null) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(p.turn.symbol, fontSize = 44.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(56.dp), textAlign = TextAlign.Center)
+                                    Spacer(Modifier.width(14.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(distanceText(p.distanceToTurn.toDouble()), fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                                        Text(L(p.turn.label), fontSize = 14.sp, color = IGray)
                                     }
-                                    HorizontalDivider()
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(Lf("%d phút", p.etaMinutes), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(distanceText(p.remainingMeters.toDouble()), fontSize = 14.sp, color = IGray)
+                                    }
+                                }
+                                Text(if (p.street.isEmpty()) " " else p.street, fontSize = 13.sp, maxLines = 2)
+                            } else {
+                                Text(L("Đang chờ vị trí GPS..."), fontSize = 14.sp)
+                            }
+                            if (off) Text(L("Lệch tuyến, đang tính lại..."), fontSize = 13.sp, color = IOrange)
+                            Button(onClick = { NavEngine.stop() }, modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = IBlue)) { Text(L("Dừng dẫn đường")) }
+                        } else {
+                            val p = plan
+                            if (p != null) {
+                                Text("${distanceText(p.total)} • ${Lf("%d phút", Math.ceil(p.travelTime / 60).toInt())}", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(Lf("Mô phỏng chạy %d km/h", Prefs.simSpeedKmh.toInt()), fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                    Switch(checked = sim, onCheckedChange = { NavEngine.simulate.value = it })
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = { NavEngine.start() }, enabled = !busy,
+                                        colors = ButtonDefaults.buttonColors(containerColor = IBlue)) { Text(L("Bắt đầu dẫn đường")) }
+                                    OutlinedButton(onClick = { NavEngine.clearRoute(); query = "" },
+                                        border = BorderStroke(1.dp, IRed)) { Text(L("Hủy tuyến"), color = IRed) }
                                 }
                             }
                         }
                     }
                 }
             }
-            if (nav) {
-                val p = pk
-                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-                    Column(Modifier.padding(14.dp)) {
-                        if (p != null) {
-                            Text(L(p.turn.label), fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                            Text("${p.distanceToTurn} m  •  ${p.street}", fontSize = 16.sp)
-                            Text(Lf("%d phút", p.etaMinutes) + "  •  ${"%.1f".format(p.remainingMeters / 1000.0)} km", fontSize = 14.sp)
-                        } else {
-                            Text(L("Đang chờ vị trí GPS..."))
-                        }
-                    }
-                }
-            }
-        }
-
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp)) {
-            if (msg.isNotEmpty()) {
-                Card(Modifier.fillMaxWidth()) { Text(msg, Modifier.padding(10.dp), fontSize = 13.sp) }
-                Spacer(Modifier.height(6.dp))
-            }
-            val p = plan
-            if (p != null) {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp)) {
-                        if (!nav) {
-                            Text(dest?.name ?: L("Đích"), fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1)
-                            Text(Lf("%s • %d phút", "%.1f km".format(p.total / 1000.0), (p.travelTime / 60).toInt()), fontSize = 14.sp)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Switch(checked = sim, onCheckedChange = { NavEngine.simulate.value = it })
-                                Spacer(Modifier.width(8.dp))
-                                Text(Lf("Mô phỏng chạy %d km/h", Prefs.simSpeedKmh.toInt()), fontSize = 13.sp)
-                            }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { NavEngine.start() }, enabled = !busy, modifier = Modifier.weight(1f)) { Text(L("Bắt đầu dẫn đường")) }
-                                OutlinedButton(onClick = { NavEngine.clearRoute(); query = "" }) { Text(L("Hủy tuyến")) }
-                            }
-                        } else {
-                            Button(onClick = { NavEngine.stop() }, modifier = Modifier.fillMaxWidth()) { Text(L("Dừng dẫn đường")) }
-                        }
-                    }
-                }
-            } else if (busy) {
-                Card(Modifier.fillMaxWidth()) { Text(L("Đang tính đường..."), Modifier.padding(12.dp)) }
-            }
         }
     }
 }
-
-// ============================ Ket noi ============================
-
-@Composable
-fun ConnectScreen() {
-    val link by BleLink.link.collectAsState()
-    val found by BleLink.found.collectAsState()
-    val name by BleLink.boardName.collectAsState()
-    val info by BleLink.info.collectAsState()
-    val radio by BleLink.radioOn.collectAsState()
-    var pw by remember { mutableStateOf("") }
-
-    Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState())) {
-        Text(L("Kết nối board"), fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(12.dp))
-        if (!radio) {
-            Text(L("Bluetooth của điện thoại đang tắt. Hãy bật Bluetooth rồi quay lại đây."), color = MaterialTheme.colorScheme.error)
-            Spacer(Modifier.height(8.dp))
-            Button(onClick = { BleLink.refreshRadio(); BleLink.autoConnectOrScan() }) { Text(L("Thử lại")) }
-            return@Column
-        }
-        val statusText = when (link) {
-            LinkState.READY -> Lf("Đã kết nối %s", name)
-            LinkState.SCANNING -> L("Đang tìm board TTS Dash gần đây...")
-            LinkState.CONNECTING, LinkState.DISCOVERING -> L("Đang kết nối tới board...")
-            LinkState.AUTHENTICATING -> L("Đang xác thực...")
-            LinkState.WRONG_PASSWORD -> L("Sai mật khẩu kết nối (mặc định là 0000). Nhập lại:")
-            LinkState.IDLE -> L("Bật nguồn board rồi bấm Kết nối")
-        }
-        Text(statusText, fontSize = 16.sp)
-        if (info.isNotEmpty()) Text(info, fontSize = 13.sp, color = MaterialTheme.colorScheme.secondary)
-        Spacer(Modifier.height(12.dp))
-
-        when (link) {
-            LinkState.WRONG_PASSWORD -> {
-                OutlinedTextField(value = pw, onValueChange = { pw = it }, singleLine = true, label = { Text(L("Mật khẩu board")) },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { BleLink.retryAuth(pw) }) { Text(L("Thử lại")) }
-                    OutlinedButton(onClick = { BleLink.disconnect(false) }) { Text(L("Ngắt kết nối")) }
-                }
-            }
-            LinkState.READY -> {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { BleLink.disconnect(false) }) { Text(L("Ngắt kết nối")) }
-                    OutlinedButton(onClick = { BleLink.disconnect(true) }) { Text(L("Quên board này")) }
-                }
-            }
-            else -> {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { BleLink.startScan() }) { Text(if (link == LinkState.SCANNING) L("Quét lại") else L("Quét")) }
-                    if (link != LinkState.IDLE) OutlinedButton(onClick = { BleLink.disconnect(false) }) { Text(L("Ngắt kết nối")) }
-                }
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        if (link == LinkState.SCANNING || (found.isNotEmpty() && link == LinkState.IDLE)) {
-            for (b in found) {
-                Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { BleLink.connect(b.device) }) {
-                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(b.name, fontWeight = FontWeight.SemiBold)
-                            Text("${b.address}  •  ${b.rssi} dBm", fontSize = 12.sp)
-                        }
-                        Text(L("Kết nối"))
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ============================ Cai dat ============================
-
-@Composable
-private fun Section(title: String, content: @Composable () -> Unit) {
-    Spacer(Modifier.height(18.dp))
-    Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
-    Spacer(Modifier.height(6.dp))
-    content()
-}
-
-@Composable
-private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onChange)
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun SettingsScreen() {
-    val ctx = LocalContext.current
-    val link by BleLink.link.collectAsState()
-    val info by BleLink.info.collectAsState()
-    val lang by Prefs.lang.collectAsState()
-    val theme by Prefs.theme.collectAsState()
-    val bTheme by BleLink.boardTheme.collectAsState()
-    val bNotify by BleLink.boardNotify.collectAsState()
-    val ready = link == LinkState.READY
-
-    var newName by remember { mutableStateOf("") }
-    var newPw by remember { mutableStateOf("") }
-    var avoidH by remember { mutableStateOf(Prefs.avoidHighway) }
-    var avoidT by remember { mutableStateOf(Prefs.avoidToll) }
-    var keep by remember { mutableStateOf(Prefs.keepAwake) }
-    val listenerOn = NotifService.connected
-
-    Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState())) {
-        Text(L("Cài đặt"), fontSize = 22.sp, fontWeight = FontWeight.Bold)
-
-        Section(L("Giao diện")) {
-            Text(L("Ngôn ngữ"))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = lang == "vi", onClick = { Prefs.setLang("vi") }, label = { Text("Tiếng Việt") })
-                FilterChip(selected = lang == "en", onClick = { Prefs.setLang("en") }, label = { Text("English") })
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(L("Giao diện app"))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = theme == 0, onClick = { Prefs.setTheme(0) }, label = { Text(L("Theo hệ thống")) })
-                FilterChip(selected = theme == 1, onClick = { Prefs.setTheme(1) }, label = { Text(L("Sáng")) })
-                FilterChip(selected = theme == 2, onClick = { Prefs.setTheme(2) }, label = { Text(L("Tối")) })
-            }
-            SwitchRow(L("Giữ màn hình sáng khi dẫn đường"), keep) { keep = it; Prefs.keepAwake = it }
-        }
-
-        Section(L("Tuyến đường")) {
-            SwitchRow(L("Tránh đường cao tốc"), avoidH) { avoidH = it; Prefs.avoidHighway = it }
-            SwitchRow(L("Tránh trạm thu phí"), avoidT) { avoidT = it; Prefs.avoidToll = it }
-            Text(L("Áp dụng cho lần tính đường tiếp theo. Nếu không có đường nào tránh được thì app dùng đường thường và báo trên màn hình."), fontSize = 12.sp)
-        }
-
-        Section(L("Thông báo trên màn hình board")) {
-            Text(L("Board hiện pop-up tin nhắn (SMS, Messenger, Zalo, Telegram, WhatsApp, Viber…) và cuộc gọi đến có nút Nghe / Từ chối, đồng thời điều khiển nhạc đang phát. App cần quyền đọc thông báo."), fontSize = 12.sp)
-            Spacer(Modifier.height(6.dp))
-            Text(if (listenerOn) L("Đã cấp quyền đọc thông báo") else L("Chưa cấp quyền đọc thông báo"),
-                color = if (listenerOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
-            Button(onClick = {
-                ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }) { Text(L("Cấp quyền đọc thông báo và nhạc")) }
-            Spacer(Modifier.height(6.dp))
-            Text(L("Android 13 trở lên: nếu hệ thống chặn, vào Cài đặt > Ứng dụng > TTS Dash > ⋮ > Cho phép cài đặt bị hạn chế, rồi cấp lại quyền đọc thông báo."), fontSize = 12.sp)
-            if (ready) SwitchRow(L("Cho phép hiện thông báo tin nhắn và cuộc gọi"), bNotify) { BleLink.setBoardNotify(it) }
-        }
-
-        Section(L("Màn hình board")) {
-            if (!ready) {
-                Text(L("Chưa kết nối board"))
-            } else {
-                Text(L("Giao diện"))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = bTheme == 0, onClick = { BleLink.setBoardTheme(0) }, label = { Text(L("Tối")) })
-                    FilterChip(selected = bTheme != 0, onClick = { BleLink.setBoardTheme(1) }, label = { Text(L("Sáng")) })
-                }
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true,
-                    label = { Text(L("Tên mới (1-20 ký tự không dấu)")) }, modifier = Modifier.fillMaxWidth())
-                OutlinedButton(onClick = { BleLink.setBoardName(newName.trim()) }) { Text(L("Đổi tên thiết bị")) }
-                Text(L("Board sẽ tự khởi động lại và quảng bá tên mới. Cần đang kết nối."), fontSize = 12.sp)
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(value = newPw, onValueChange = { newPw = it }, singleLine = true,
-                    label = { Text(L("Mật khẩu mới (4-16 ký tự không dấu)")) }, modifier = Modifier.fillMaxWidth(),
-                    visualTransformation = PasswordVisualTransformation())
-                OutlinedButton(onClick = { BleLink.setBoardPassword(newPw) }) { Text(L("Đổi mật khẩu kết nối")) }
-                Text(L("Mặc định 0000. Hãy đổi mật khẩu mặc định."), fontSize = 12.sp)
-            }
-            if (info.isNotEmpty()) Text(info, fontSize = 13.sp, color = MaterialTheme.colorScheme.secondary)
-        }
-
-        Section(L("Thông tin")) {
-            Text(Lf("Phiên bản %s", BuildConfig.VERSION_NAME))
-        }
-        Spacer(Modifier.height(24.dp))
-    }
-}
-
 
 /** Ban do OpenStreetMap (osmdroid): tuyen duong, diem den, vi tri xe; khi dan duong thi xoay theo huong xe. */
 @Composable
-fun OsmMap(plan: RoutePlan?, dest: PlaceHit?, cur: LL?, heading: Double, nav: Boolean, modifier: Modifier) {
+fun OsmMap(plan: RoutePlan?, dest: PlaceHit?, cur: LL?, heading: Double, nav: Boolean, recenter: Int, modifier: Modifier) {
     val ctx = LocalContext.current
-    val st = remember { object { var lastPlan: RoutePlan? = null; var centered = false } }
+    val st = remember { object { var lastPlan: RoutePlan? = null; var centered = false; var lastRecenter = 0 } }
     val map = remember {
         val conf = Configuration.getInstance()
         conf.userAgentValue = ctx.packageName
@@ -456,6 +457,7 @@ fun OsmMap(plan: RoutePlan?, dest: PlaceHit?, cur: LL?, heading: Double, nav: Bo
             setTileSource(TileSourceFactory.MAPNIK)
             setMultiTouchControls(true)
             isTilesScaledToDpi = true
+            zoomController.setVisibility(org.osmdroid.views.CustomZoomButtonsController.Visibility.NEVER)
             controller.setZoom(15.0)
             controller.setCenter(GeoPoint(10.7769, 106.7009))
         }
@@ -469,7 +471,7 @@ fun OsmMap(plan: RoutePlan?, dest: PlaceHit?, cur: LL?, heading: Double, nav: Bo
         if (plan != null && plan.displayCoords.size >= 2) {
             val line = Polyline()
             line.setPoints(plan.displayCoords.map { GeoPoint(it.lat, it.lon) })
-            line.outlinePaint.color = android.graphics.Color.rgb(30, 136, 229)
+            line.outlinePaint.color = android.graphics.Color.rgb(0, 122, 255)
             line.outlinePaint.strokeWidth = 14f
             m.overlays.add(line)
         }
@@ -494,19 +496,290 @@ fun OsmMap(plan: RoutePlan?, dest: PlaceHit?, cur: LL?, heading: Double, nav: Bo
             m.mapOrientation = (-heading).toFloat()
         } else {
             m.mapOrientation = 0f
-            if (!st.centered && cur != null) {
+            if ((!st.centered || st.lastRecenter != recenter) && cur != null) {
                 st.centered = true
-                m.controller.setZoom(15.0)
+                st.lastRecenter = recenter
+                m.controller.setZoom(16.0)
                 m.controller.setCenter(GeoPoint(cur.lat, cur.lon))
             }
             if (plan != null && plan !== st.lastPlan && plan.displayCoords.size >= 2) {
                 st.lastPlan = plan
                 try {
                     val bb = BoundingBox.fromGeoPoints(plan.displayCoords.map { GeoPoint(it.lat, it.lon) })
-                    m.post { m.zoomToBoundingBox(bb, true, 120) }
+                    m.post { m.zoomToBoundingBox(bb, true, 160) }
                 } catch (_: Exception) { }
             }
         }
         m.invalidate()
     })
+}
+
+// ============================ Ket noi ============================
+
+@Composable
+fun ConnectScreen(back: () -> Unit) {
+    val link by BleLink.link.collectAsState()
+    val found by BleLink.found.collectAsState()
+    val info by BleLink.info.collectAsState()
+    val radio by BleLink.radioOn.collectAsState()
+    var pw by remember { mutableStateOf("") }
+
+    LaunchedEffect(link) { if (link == LinkState.READY) back() }
+    LaunchedEffect(Unit) {
+        BleLink.refreshRadio()
+        if (link == LinkState.IDLE) BleLink.startScan()
+    }
+
+    @Composable
+    fun step(t: String) = Text(L(t), fontSize = 14.sp, color = Color.Gray, textAlign = TextAlign.Center)
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Column(Modifier.fillMaxSize().padding(20.dp).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(Modifier.fillMaxWidth()) {
+                Text("‹", color = Color.White, fontSize = 30.sp, modifier = Modifier.clickable { back() }.padding(end = 16.dp))
+            }
+            Image(painterResource(R.drawable.logo), contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.heightIn(max = 200.dp))
+            Text(L("Kết nối board để bắt đầu"), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            if (!radio) {
+                step("Bluetooth của điện thoại đang tắt. Hãy bật Bluetooth rồi quay lại đây.")
+                Button(onClick = { BleLink.refreshRadio(); BleLink.autoConnectOrScan() }, colors = ButtonDefaults.buttonColors(containerColor = IRed)) { Text(L("Thử lại")) }
+            } else when (link) {
+                LinkState.WRONG_PASSWORD -> {
+                    step("Sai mật khẩu kết nối (mặc định là 0000). Nhập lại:")
+                    TextField(value = pw, onValueChange = { pw = it }, singleLine = true, placeholder = { Text(L("Mật khẩu board")) },
+                        visualTransformation = PasswordVisualTransformation(), modifier = Modifier.widthIn(max = 260.dp),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                    Button(onClick = { BleLink.retryAuth(pw) }, enabled = pw.isNotEmpty(), colors = ButtonDefaults.buttonColors(containerColor = IRed)) { Text(L("Thử lại")) }
+                }
+                LinkState.CONNECTING, LinkState.DISCOVERING, LinkState.AUTHENTICATING, LinkState.READY -> {
+                    CircularProgressIndicator(color = Color.White)
+                    step(if (link == LinkState.AUTHENTICATING) "Đang xác thực..." else "Đang kết nối tới board...")
+                    if (info.isNotEmpty()) Text(info, fontSize = 14.sp, color = Color.Gray, textAlign = TextAlign.Center)
+                    OutlinedButton(onClick = { BleLink.disconnect(false) }) { Text(L("Ngắt kết nối"), color = IRed) }
+                }
+                else -> {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                        Text(L("Đang tìm board TTS Dash gần đây..."), color = Color.White)
+                    }
+                    if (found.isEmpty()) {
+                        step("Bật nguồn board và đưa điện thoại lại gần.")
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (b in found) {
+                                Row(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.12f))
+                                        .clickable { BleLink.connect(b.device) }.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("⇄", color = Color.White, fontSize = 18.sp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(b.name, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    Text("${b.rssi} dBm", color = Color.White, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                    TextButton(onClick = { BleLink.startScan() }) { Text(L("Quét lại"), color = IRed) }
+                    if (info.isNotEmpty()) Text(info, fontSize = 14.sp, color = Color.Gray, textAlign = TextAlign.Center)
+                }
+            }
+        }
+    }
+}
+
+// ============================ Cai dat (kieu Form cua iOS) ============================
+
+@Composable
+private fun FormSection(header: String? = null, footer: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    if (header != null) {
+        Text(header.uppercase(), fontSize = 12.sp, color = IGray, modifier = Modifier.padding(start = 32.dp, top = 22.dp, bottom = 6.dp))
+    } else {
+        Spacer(Modifier.height(22.dp))
+    }
+    Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surface)) { content() }
+    if (footer != null) Text(footer, fontSize = 12.sp, color = IGray, modifier = Modifier.padding(horizontal = 32.dp, vertical = 6.dp))
+}
+
+@Composable
+private fun FormDivider() = HorizontalDivider(Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = IGray.copy(alpha = 0.35f))
+
+@Composable
+private fun FormRow(onClick: (() -> Unit)? = null, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+            .alpha(if (enabled) 1f else 0.4f)
+            .then(if (onClick != null && enabled) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+@Composable
+private fun ToggleRow(label: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) =
+    FormRow(enabled = enabled) {
+        Text(label, Modifier.weight(1f), fontSize = 16.sp)
+        Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
+    }
+
+@Composable
+private fun Segmented(options: List<String>, selected: Int, enabled: Boolean = true, onSelect: (Int) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.4f).clip(RoundedCornerShape(9.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant).padding(2.dp),
+    ) {
+        options.forEachIndexed { i, t ->
+            Box(
+                Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
+                    .background(if (i == selected) MaterialTheme.colorScheme.surface else Color.Transparent)
+                    .clickable(enabled = enabled) { onSelect(i) }.padding(vertical = 7.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text(t, fontSize = 14.sp, fontWeight = if (i == selected) FontWeight.SemiBold else FontWeight.Normal) }
+        }
+    }
+}
+
+@Composable
+private fun PlainField(value: String, onChange: (String) -> Unit, hint: String, password: Boolean = false, modifier: Modifier = Modifier.fillMaxWidth()) {
+    TextField(
+        value = value, onValueChange = onChange, singleLine = true, modifier = modifier,
+        placeholder = { Text(hint, fontSize = 15.sp, maxLines = 1) },
+        visualTransformation = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+            focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+        ),
+    )
+}
+
+@Composable
+fun SettingsScreen(back: () -> Unit) {
+    val ctx = LocalContext.current
+    val link by BleLink.link.collectAsState()
+    val info by BleLink.info.collectAsState()
+    val boardName by BleLink.boardName.collectAsState()
+    val lang by Prefs.lang.collectAsState()
+    val theme by Prefs.theme.collectAsState()
+    val bTheme by BleLink.boardTheme.collectAsState()
+    val bNotify by BleLink.boardNotify.collectAsState()
+    val listenerOn by NotifService.connectedFlow.collectAsState()
+    val connected = link == LinkState.READY
+
+    var newName by remember { mutableStateOf("") }
+    var newPw by remember { mutableStateOf("") }
+    var savedPw by remember { mutableStateOf(Prefs.boardPassword) }
+    var avoidH by remember { mutableStateOf(Prefs.avoidHighway) }
+    var avoidT by remember { mutableStateOf(Prefs.avoidToll) }
+    var keep by remember { mutableStateOf(Prefs.keepAwake) }
+
+    val statusText = when (link) {
+        LinkState.READY -> Lf("Đã kết nối %s", boardName)
+        LinkState.SCANNING -> L("Đang quét")
+        LinkState.CONNECTING, LinkState.DISCOVERING -> L("Đang kết nối")
+        LinkState.AUTHENTICATING -> L("Đang xác thực")
+        LinkState.WRONG_PASSWORD -> L("Sai mật khẩu")
+        LinkState.IDLE -> L("Chưa kết nối")
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 8.dp)) {
+            Text("‹", fontSize = 30.sp, color = IBlue, modifier = Modifier.clickable { back() }.padding(horizontal = 12.dp).align(Alignment.CenterStart))
+            Text(L("Cài đặt"), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.Center))
+        }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+            FormSection(L("Kết nối board")) {
+                FormRow {
+                    Text(L("Trạng thái"), Modifier.weight(1f), fontSize = 16.sp)
+                    Text(statusText, fontSize = 15.sp, color = if (connected) IGreen else IGray)
+                }
+                FormDivider()
+                if (connected) {
+                    FormRow(onClick = { BleLink.disconnect(false) }) { Text(L("Ngắt kết nối"), color = IBlue, fontSize = 16.sp) }
+                    FormDivider()
+                    FormRow(onClick = { BleLink.disconnect(true) }) { Text(L("Quên board này"), color = IRed, fontSize = 16.sp) }
+                } else {
+                    FormRow(onClick = { BleLink.refreshRadio(); BleLink.startScan() }) { Text(L("Quét và kết nối lại"), color = IBlue, fontSize = 16.sp) }
+                }
+                if (info.isNotEmpty()) { FormDivider(); FormRow { Text(info, fontSize = 13.sp, color = IGray) } }
+            }
+
+            FormSection(L("Tên thiết bị"), L("Board sẽ tự khởi động lại và quảng bá tên mới. Cần đang kết nối.")) {
+                FormRow(enabled = connected) { PlainField(newName, { newName = it }, L("Tên mới (1-20 ký tự không dấu)")) }
+                FormDivider()
+                FormRow(onClick = { BleLink.setBoardName(newName.trim()) }, enabled = connected && newName.isNotBlank()) {
+                    Text(L("Đổi tên thiết bị"), color = IBlue, fontSize = 16.sp)
+                }
+            }
+
+            FormSection(L("Mật khẩu kết nối"), L("Mặc định 0000. Nếu sửa ô cuối cùng thì lần kết nối sau app dùng mật khẩu đó. Hãy đổi mật khẩu mặc định.")) {
+                FormRow(enabled = connected) { PlainField(newPw, { newPw = it }, L("Mật khẩu mới (4-16 ký tự không dấu)"), password = true) }
+                FormDivider()
+                FormRow(onClick = { BleLink.setBoardPassword(newPw); newPw = "" }, enabled = connected && newPw.isNotEmpty()) {
+                    Text(L("Đổi mật khẩu kết nối"), color = IBlue, fontSize = 16.sp)
+                }
+                FormDivider()
+                FormRow {
+                    Text(L("Mật khẩu app đang dùng"), Modifier.weight(1f), fontSize = 16.sp)
+                    PlainField(savedPw, { savedPw = it; Prefs.boardPassword = it }, "0000", password = true, modifier = Modifier.widthIn(max = 130.dp))
+                }
+            }
+
+            FormSection(
+                L("Dẫn đường"),
+                L("Không bắt buộc: bạn có thể thoát app hoặc khóa màn hình, app vẫn chạy nền nhờ dịch vụ nền (có thông báo trên thanh trạng thái), nhận GPS và gửi chỉ dẫn tới board."),
+            ) {
+                ToggleRow(L("Giữ màn hình sáng khi dẫn đường"), keep) { keep = it; Prefs.keepAwake = it }
+            }
+
+            FormSection(
+                L("Tuyến đường"),
+                L("Áp dụng cho lần tính đường tiếp theo (chọn lại đích hoặc dừng rồi dẫn đường lại). Valhalla chỉ ưu tiên tránh chứ không bắt buộc. Xe máy điện thường không được đi cao tốc nên nên bật."),
+            ) {
+                ToggleRow(L("Tránh đường cao tốc"), avoidH) { avoidH = it; Prefs.avoidHighway = it }
+                FormDivider()
+                ToggleRow(L("Tránh trạm thu phí"), avoidT) { avoidT = it; Prefs.avoidToll = it }
+            }
+
+            FormSection(L("Giao diện")) {
+                FormRow {
+                    Text(L("Ngôn ngữ"), Modifier.weight(1f), fontSize = 16.sp)
+                    Box(Modifier.width(190.dp)) { Segmented(listOf("Tiếng Việt", "English"), if (lang == "en") 1 else 0) { Prefs.setLang(if (it == 1) "en" else "vi") } }
+                }
+                FormDivider()
+                FormRow {
+                    Text(L("Giao diện app"), Modifier.weight(1f), fontSize = 16.sp)
+                    Box(Modifier.width(230.dp)) { Segmented(listOf(L("Theo hệ thống"), L("Sáng"), L("Tối")), theme) { Prefs.setTheme(it) } }
+                }
+                FormDivider()
+                FormRow(enabled = connected) {
+                    Text(L("Màn hình board"), Modifier.weight(1f), fontSize = 16.sp)
+                    Box(Modifier.width(150.dp)) { Segmented(listOf(L("Tối"), L("Sáng")), if (bTheme == 0) 0 else 1, connected) { BleLink.setBoardTheme(it) } }
+                }
+            }
+
+            FormSection(
+                L("Thông báo trên màn hình board"),
+                L("Board hiện pop-up tin nhắn (SMS, Messenger, Zalo, Telegram, WhatsApp, Viber…) và cuộc gọi đến có nút Nghe / Từ chối, đồng thời điều khiển nhạc đang phát. App cần quyền đọc thông báo. Android 13 trở lên: nếu hệ thống chặn, vào Cài đặt > Ứng dụng > TTS Dash > ⋮ > Cho phép cài đặt bị hạn chế, rồi cấp lại quyền."),
+            ) {
+                FormRow {
+                    Text(if (listenerOn) L("Đã cấp quyền đọc thông báo") else L("Chưa cấp quyền đọc thông báo"), Modifier.weight(1f), fontSize = 16.sp,
+                        color = if (listenerOn) IGreen else IRed)
+                }
+                FormDivider()
+                FormRow(onClick = { ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }) {
+                    Text(L("Cấp quyền đọc thông báo và nhạc"), color = IBlue, fontSize = 16.sp)
+                }
+                FormDivider()
+                ToggleRow(L("Cho phép hiện thông báo tin nhắn và cuộc gọi"), bNotify, connected) { BleLink.setBoardNotify(it) }
+            }
+
+            FormSection(L("Thông tin")) {
+                FormRow {
+                    Text(L("Phiên bản"), Modifier.weight(1f), fontSize = 16.sp)
+                    Text(BuildConfig.VERSION_NAME, fontSize = 15.sp, color = IGray)
+                }
+            }
+        }
+    }
 }

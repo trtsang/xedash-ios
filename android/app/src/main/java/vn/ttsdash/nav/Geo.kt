@@ -17,6 +17,18 @@ data class LL(val lat: Double, val lon: Double)
 enum class Turn(val code: Int) {
     NONE(0), STRAIGHT(1), LEFT(2), RIGHT(3), SLIGHT_LEFT(4), SLIGHT_RIGHT(5), UTURN(6), ARRIVE(7);
 
+    val symbol: String
+        get() = when (this) {
+            NONE -> " "
+            STRAIGHT -> "↑"
+            LEFT -> "←"
+            RIGHT -> "→"
+            SLIGHT_LEFT -> "↖"
+            SLIGHT_RIGHT -> "↗"
+            UTURN -> "↶"
+            ARRIVE -> "⚑"
+        }
+
     val label: String
         get() = when (this) {
             NONE -> "Không có"
