@@ -6,6 +6,8 @@ on:
     branches: [main]
     paths-ignore:
       - 'pc-board/**'
+      - 'android/**'
+      - '.github/workflows/build-apk.yml'
       - '.github/workflows/build-pc.yml'
 
 jobs:
