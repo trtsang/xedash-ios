@@ -72,8 +72,8 @@ object Geo {
     }
 }
 
-/** Giai ma polyline ma hoa cua Google (precision 5). */
-fun decodePolyline(s: String): List<LL> {
+/** Giai ma polyline ma hoa (Google/Valhalla): scale = 1e5 hoac 1e6. */
+fun decodePolyline(s: String, scale: Double = 1e5): List<LL> {
     val out = ArrayList<LL>()
     var i = 0
     var lat = 0
@@ -96,7 +96,7 @@ fun decodePolyline(s: String): List<LL> {
             shift += 5
         } while (b >= 0x20 && i < s.length)
         lon += if (result and 1 != 0) (result shr 1).inv() else result shr 1
-        out.add(LL(lat / 1e5, lon / 1e5))
+        out.add(LL(lat / scale, lon / scale))
     }
     return out
 }

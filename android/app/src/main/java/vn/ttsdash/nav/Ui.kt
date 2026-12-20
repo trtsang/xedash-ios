@@ -61,16 +61,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.isSystemInDarkTheme
-import com.google.android.gms.maps.CameraUpdateFactory
-import com.google.android.gms.maps.model.CameraPosition
-import com.google.android.gms.maps.model.LatLng
-import com.google.maps.android.compose.GoogleMap
-import com.google.maps.android.compose.MapProperties
-import com.google.maps.android.compose.MapUiSettings
-import com.google.maps.android.compose.Marker
-import com.google.maps.android.compose.MarkerState
-import com.google.maps.android.compose.Polyline
-import com.google.maps.android.compose.rememberCameraPositionState
+import androidx.compose.ui.viewinterop.AndroidView
+import org.osmdroid.config.Configuration
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.BoundingBox
+import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Polyline
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -150,33 +148,6 @@ fun NavigateScreen(goConnect: () -> Unit) {
     var searching by remember { mutableStateOf(false) }
     var askedConnect by remember { mutableStateOf(false) }
 
-    val camera = rememberCameraPositionState {
-        position = CameraPosition.fromLatLngZoom(LatLng(10.7769, 106.7009), 12f)
-    }
-    var centered by remember { mutableStateOf(false) }
-    LaunchedEffect(fix) {
-        val f = fix ?: return@LaunchedEffect
-        if (!centered) {
-            centered = true
-            camera.move(CameraUpdateFactory.newLatLngZoom(LatLng(f.ll.lat, f.ll.lon), 15f))
-        }
-    }
-    LaunchedEffect(cur, nav) {
-        val c = cur ?: return@LaunchedEffect
-        if (nav) {
-            camera.animate(CameraUpdateFactory.newCameraPosition(
-                CameraPosition.Builder().target(LatLng(c.lat, c.lon)).zoom(17f).bearing(head.toFloat()).tilt(45f).build()), 400)
-        }
-    }
-    LaunchedEffect(plan) {
-        val p = plan ?: return@LaunchedEffect
-        if (p.displayCoords.size >= 2 && !NavEngine.isNavigating.value) {
-            val b = com.google.android.gms.maps.model.LatLngBounds.Builder()
-            p.displayCoords.forEach { b.include(LatLng(it.lat, it.lon)) }
-            try { camera.animate(CameraUpdateFactory.newLatLngBounds(b.build(), 120), 600) } catch (_: Exception) { }
-        }
-    }
-
     fun doSearch() {
         val q = query.trim()
         if (q.isEmpty()) return
@@ -185,7 +156,7 @@ fun NavigateScreen(goConnect: () -> Unit) {
         scope.launch {
             try {
                 val near = Tracker.last.value?.ll
-                val hits = withContext(Dispatchers.IO) { GoogleApi.search(q, near) }
+                val hits = withContext(Dispatchers.IO) { OsmApi.search(q, near) }
                 results = hits
                 if (hits.isEmpty()) searchMsg = Lf("Không tìm thấy kết quả cho \"%s\".", q)
             } catch (e: Exception) {
@@ -196,20 +167,8 @@ fun NavigateScreen(goConnect: () -> Unit) {
         }
     }
 
-    val locGranted = true
     Box(Modifier.fillMaxSize()) {
-        GoogleMap(
-            modifier = Modifier.fillMaxSize(),
-            cameraPositionState = camera,
-            properties = MapProperties(isMyLocationEnabled = locGranted && fix != null),
-            uiSettings = MapUiSettings(zoomControlsEnabled = false, myLocationButtonEnabled = !nav),
-        ) {
-            val p = plan
-            if (p != null && p.displayCoords.size >= 2) {
-                Polyline(points = p.displayCoords.map { LatLng(it.lat, it.lon) }, color = Color(0xFF1E88E5), width = 14f)
-            }
-            dest?.let { Marker(state = MarkerState(LatLng(it.loc.lat, it.loc.lon)), title = it.name) }
-        }
+        OsmMap(plan, dest, cur ?: fix?.ll, head, nav, Modifier.fillMaxSize())
 
         Column(Modifier.fillMaxWidth().padding(10.dp)) {
             if (link != LinkState.READY && !askedConnect) {
@@ -410,7 +369,6 @@ fun SettingsScreen() {
     var avoidH by remember { mutableStateOf(Prefs.avoidHighway) }
     var avoidT by remember { mutableStateOf(Prefs.avoidToll) }
     var keep by remember { mutableStateOf(Prefs.keepAwake) }
-    var restKey by remember { mutableStateOf(Prefs.restKey) }
     val listenerOn = NotifService.connected
 
     Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState())) {
@@ -475,18 +433,80 @@ fun SettingsScreen() {
             if (info.isNotEmpty()) Text(info, fontSize = 13.sp, color = MaterialTheme.colorScheme.secondary)
         }
 
-        if (BuildConfig.MAPS_KEY.isEmpty()) {
-            Section(L("Khóa Google Maps")) {
-                Text(L("Bản build này chưa có khóa Google Maps. Nhập khóa API (dùng cho tìm kiếm và chỉ đường); bản đồ vẫn cần khóa lúc build."), fontSize = 12.sp)
-                OutlinedTextField(value = restKey, onValueChange = { restKey = it }, singleLine = true,
-                    label = { Text(L("Khóa API")) }, modifier = Modifier.fillMaxWidth())
-                OutlinedButton(onClick = { Prefs.restKey = restKey }) { Text(L("Lưu khóa")) }
-            }
-        }
-
         Section(L("Thông tin")) {
             Text(Lf("Phiên bản %s", BuildConfig.VERSION_NAME))
         }
         Spacer(Modifier.height(24.dp))
     }
+}
+
+
+/** Ban do OpenStreetMap (osmdroid): tuyen duong, diem den, vi tri xe; khi dan duong thi xoay theo huong xe. */
+@Composable
+fun OsmMap(plan: RoutePlan?, dest: PlaceHit?, cur: LL?, heading: Double, nav: Boolean, modifier: Modifier) {
+    val ctx = LocalContext.current
+    val st = remember { object { var lastPlan: RoutePlan? = null; var centered = false } }
+    val map = remember {
+        val conf = Configuration.getInstance()
+        conf.userAgentValue = ctx.packageName
+        val dir = java.io.File(ctx.cacheDir, "osmdroid")
+        conf.osmdroidBasePath = dir
+        conf.osmdroidTileCache = java.io.File(dir, "tiles")
+        MapView(ctx).apply {
+            setTileSource(TileSourceFactory.MAPNIK)
+            setMultiTouchControls(true)
+            isTilesScaledToDpi = true
+            controller.setZoom(15.0)
+            controller.setCenter(GeoPoint(10.7769, 106.7009))
+        }
+    }
+    DisposableEffect(Unit) {
+        map.onResume()
+        onDispose { map.onPause(); map.onDetach() }
+    }
+    AndroidView(modifier = modifier, factory = { map }, update = { m ->
+        m.overlays.clear()
+        if (plan != null && plan.displayCoords.size >= 2) {
+            val line = Polyline()
+            line.setPoints(plan.displayCoords.map { GeoPoint(it.lat, it.lon) })
+            line.outlinePaint.color = android.graphics.Color.rgb(30, 136, 229)
+            line.outlinePaint.strokeWidth = 14f
+            m.overlays.add(line)
+        }
+        if (dest != null) {
+            val mk = Marker(m)
+            mk.position = GeoPoint(dest.loc.lat, dest.loc.lon)
+            mk.title = dest.name
+            mk.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+            m.overlays.add(mk)
+        }
+        if (cur != null) {
+            val me = Marker(m)
+            me.position = GeoPoint(cur.lat, cur.lon)
+            me.icon = androidx.core.content.ContextCompat.getDrawable(ctx, android.R.drawable.ic_menu_mylocation)
+            me.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+            me.setInfoWindow(null)
+            m.overlays.add(me)
+        }
+        if (nav && cur != null) {
+            m.controller.setZoom(18.0)
+            m.controller.setCenter(GeoPoint(cur.lat, cur.lon))
+            m.mapOrientation = (-heading).toFloat()
+        } else {
+            m.mapOrientation = 0f
+            if (!st.centered && cur != null) {
+                st.centered = true
+                m.controller.setZoom(15.0)
+                m.controller.setCenter(GeoPoint(cur.lat, cur.lon))
+            }
+            if (plan != null && plan !== st.lastPlan && plan.displayCoords.size >= 2) {
+                st.lastPlan = plan
+                try {
+                    val bb = BoundingBox.fromGeoPoints(plan.displayCoords.map { GeoPoint(it.lat, it.lon) })
+                    m.post { m.zoomToBoundingBox(bb, true, 120) }
+                } catch (_: Exception) { }
+            }
+        }
+        m.invalidate()
+    })
 }

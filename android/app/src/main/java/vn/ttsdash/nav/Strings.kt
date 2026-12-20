@@ -71,7 +71,7 @@ private val EN = mapOf(
     "Không có đường tránh được cao tốc / trạm thu phí, đang dùng đường thường." to "No route avoiding highways / toll stations; using the normal route.",
     "Lỗi tính đường: %s" to "Route error: %s", "Không tìm thấy kết quả cho \"%s\"." to "No results for \"%s\".",
     "Lỗi tìm kiếm: %s" to "Search error: %s", "Mô phỏng đã đến nơi." to "Simulation arrived.",
-    "Thiếu khóa API Google Maps. Xem Cài đặt." to "Missing Google Maps API key. See Settings.",
+    
     "Chưa cấp quyền vị trí." to "Location permission not granted.", "%s • %d phút" to "%s • %d min", "%d phút" to "%d min",
     "Không có" to "None", "Đi thẳng" to "Go straight", "Rẽ trái" to "Turn left", "Rẽ phải" to "Turn right",
     "Chếch trái" to "Bear left", "Chếch phải" to "Bear right", "Quay đầu" to "U-turn", "Đến nơi" to "Arrive",

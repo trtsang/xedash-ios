@@ -53,11 +53,4 @@ object Prefs {
     var simSpeedKmh: Double
         get() = sp.getFloat("simSpeed", 30f).toDouble()
         set(v) { sp.edit().putFloat("simSpeed", v.toFloat()).apply() }
-
-    /** Khoa REST (Routes / Places) do nguoi dung tu nhap neu ban build khong co khoa. */
-    var restKey: String
-        get() = sp.getString("restKey", "") ?: ""
-        set(v) { sp.edit().putString("restKey", v.trim()).apply() }
-
-    val apiKey: String get() = if (BuildConfig.MAPS_KEY.isNotEmpty()) BuildConfig.MAPS_KEY else restKey
 }

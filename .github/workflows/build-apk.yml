@@ -25,8 +25,6 @@ jobs:
 
       - name: Build APK
         working-directory: android
-        env:
-          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
         run: gradle --no-daemon assembleRelease
 
       - name: Doi ten APK

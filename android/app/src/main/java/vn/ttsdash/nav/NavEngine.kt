@@ -134,13 +134,13 @@ object NavEngine {
             var err: String? = null
             try {
                 if (av || at) {
-                    result = GoogleApi.route(from, dest.loc, av, at)
+                    result = OsmApi.route(from, dest.loc, av, at)
                     if (result == null || result.steps.isEmpty()) {
                         note = L("Không có đường tránh được cao tốc / trạm thu phí, đang dùng đường thường.")
                         result = null
                     }
                 }
-                if (result == null) result = GoogleApi.route(from, dest.loc, false, false)
+                if (result == null) result = OsmApi.route(from, dest.loc, false, false)
             } catch (e: Exception) {
                 err = e.message ?: e.javaClass.simpleName
             }

@@ -11,7 +11,7 @@ import kotlin.math.sin
 import kotlin.math.PI
 
 /** Mot buoc chi duong lay tu Routes API. */
-class StepInfo(val points: List<LL>, val instruction: String, val maneuver: String)
+class StepInfo(val points: List<LL>, val instruction: String, val maneuver: String, val street: String = "")
 
 class RouteResult(val steps: List<StepInfo>, val distanceM: Double, val durationS: Double)
 
@@ -111,7 +111,7 @@ class RoutePlan(route: RouteResult, destinationName: String) {
             val parts = splitInstruction(step.instruction)
             // Uu tien: loai re do Routes API bao -> loi chi dan -> hinh hoc
             val t = turnFromManeuver(step.maneuver) ?: turnFromText(parts.first) ?: geoTurn
-            list.add(Maneuver(cumulative[idx], t, parts.second, step.instruction))
+            list.add(Maneuver(cumulative[idx], t, step.street.ifEmpty { parts.second }, step.instruction))
         }
         list.add(Maneuver(if (pts.isEmpty()) 0.0 else cumulative[pts.size - 1], Turn.ARRIVE, destinationName))
         maneuvers = list
@@ -280,14 +280,14 @@ class RoutePlan(route: RouteResult, destinationName: String) {
             return null
         }
 
-        /** Loai re cua Routes API (navigationInstruction.maneuver). */
+        /** Loai re cua Valhalla ("V" + so): xem tai lieu maneuver type. */
         fun turnFromManeuver(m: String): Turn? = when (m) {
-            "TURN_LEFT", "TURN_SHARP_LEFT" -> Turn.LEFT
-            "TURN_RIGHT", "TURN_SHARP_RIGHT" -> Turn.RIGHT
-            "TURN_SLIGHT_LEFT", "RAMP_LEFT", "FORK_LEFT" -> Turn.SLIGHT_LEFT
-            "TURN_SLIGHT_RIGHT", "RAMP_RIGHT", "FORK_RIGHT" -> Turn.SLIGHT_RIGHT
-            "UTURN_LEFT", "UTURN_RIGHT" -> Turn.UTURN
-            "STRAIGHT", "MERGE", "NAME_CHANGE" -> Turn.STRAIGHT
+            "V9", "V18", "V20", "V23" -> Turn.SLIGHT_RIGHT
+            "V16", "V19", "V21", "V24" -> Turn.SLIGHT_LEFT
+            "V10", "V11" -> Turn.RIGHT
+            "V14", "V15" -> Turn.LEFT
+            "V12", "V13" -> Turn.UTURN
+            "V7", "V8", "V17", "V22", "V25", "V37", "V38" -> Turn.STRAIGHT
             else -> null
         }
 
