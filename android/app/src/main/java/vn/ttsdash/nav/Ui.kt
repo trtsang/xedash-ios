@@ -2,11 +2,13 @@ package vn.ttsdash.nav
 
 import android.content.Intent
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +42,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -92,6 +95,7 @@ private val IGreen = Color(0xFF34C759)
 private val IGray = Color(0xFF8E8E93)
 private val IOrange = Color(0xFFFF9500)
 private val IRed = Color(0xFFFF3B30)
+private val IPurple = Color(0xFFAF52DE)
 
 @Composable
 fun AppTheme(mode: Int, content: @Composable () -> Unit) {
@@ -106,7 +110,7 @@ fun AppTheme(mode: Int, content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = scheme, content = content)
 }
 
-enum class Screen { HOME, NAV, CONNECT, SETTINGS }
+enum class Screen { HOME, NAV, CONNECT, SETTINGS, DEV }
 
 @Composable
 fun RootScreen(granted: Boolean, askPermissions: () -> Unit) {
@@ -127,6 +131,7 @@ fun RootScreen(granted: Boolean, askPermissions: () -> Unit) {
                 Screen.NAV -> NavigateScreen(back = { screen = Screen.HOME })
                 Screen.CONNECT -> ConnectScreen(back = { screen = Screen.HOME })
                 Screen.SETTINGS -> SettingsScreen(back = { screen = Screen.HOME })
+                Screen.DEV -> DevScreen(back = { screen = Screen.HOME })
             }
         }
     }
@@ -178,12 +183,41 @@ fun HomeScreen(go: (Screen) -> Unit) {
     val navigating by NavEngine.isNavigating.collectAsState()
     val dest by NavEngine.destination.collectAsState()
     val listenerOn by NotifService.connectedFlow.collectAsState()
-    val ready = link == LinkState.READY
+    val wifi by WifiLink.ready.collectAsState()
+    val unlocked by Prefs.devUnlocked.collectAsState()
+    val trial by Prefs.devTrial.collectAsState()
+    val bleReady = link == LinkState.READY
+    val ready = bleReady || wifi
     var showNeed by remember { mutableStateOf(false) }
+    var taps by remember { mutableIntStateOf(0) }
+    var lastTap by remember { mutableStateOf(0L) }
 
-    val statusColor = if (ready) IGreen else IRed
-    val statusTitle = if (ready) Lf("Đã kết nối %s", name) else L("Chưa kết nối board")
-    val statusDetail = if (ready) L("Sẵn sàng dẫn đường") else when (link) {
+    // Bam logo 10 lan lien tiep (moi lan cach nhau duoi 2 giay) de mo Dev mode, giong app iPhone
+    val logoTapped: () -> Unit = {
+        val now = System.currentTimeMillis()
+        taps = if (now - lastTap < 2000) taps + 1 else 1
+        lastTap = now
+        if (taps >= 10) {
+            taps = 0
+            if (!Prefs.devUnlocked.value) {
+                Prefs.setDevUnlocked(true)
+                AppLog.add("APP", "Da bat Dev mode")
+                Toast.makeText(ctx, L("Đã bật Dev mode"), Toast.LENGTH_SHORT).show()
+            }
+            go(Screen.DEV)
+        } else if (taps >= 5 && !Prefs.devUnlocked.value) {
+            Toast.makeText(ctx, Lf("Còn %d lần nữa để bật Dev mode", 10 - taps), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val statusColor = if (ready) IGreen else if (trial) IOrange else IRed
+    val statusTitle = when {
+        wifi -> L("Đã kết nối PC giả lập (Wi-Fi)")
+        bleReady -> Lf("Đã kết nối %s", name)
+        trial -> L("Chế độ dùng thử")
+        else -> L("Chưa kết nối board")
+    }
+    val statusDetail = if (ready) L("Sẵn sàng dẫn đường") else if (trial) L("Không có board, dữ liệu chỉ ghi vào nhật ký") else when (link) {
         LinkState.SCANNING -> L("Đang tìm board gần đây...")
         LinkState.CONNECTING, LinkState.DISCOVERING, LinkState.AUTHENTICATING -> L("Đang kết nối...")
         LinkState.WRONG_PASSWORD -> L("Sai mật khẩu kết nối")
@@ -198,7 +232,8 @@ fun HomeScreen(go: (Screen) -> Unit) {
         ) {
             Image(
                 painterResource(R.drawable.logo), contentDescription = null, contentScale = ContentScale.Fit,
-                modifier = Modifier.heightIn(max = 190.dp).padding(vertical = 28.dp),
+                modifier = Modifier.heightIn(max = 190.dp).padding(vertical = 28.dp)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { logoTapped() },
             )
         }
         Spacer(Modifier.height(16.dp))
@@ -245,7 +280,7 @@ fun HomeScreen(go: (Screen) -> Unit) {
         Spacer(Modifier.height(16.dp))
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Tile(L("Dẫn đường"), "➤", IBlue, Modifier.weight(1f)) { if (ready) go(Screen.NAV) else showNeed = true }
+                Tile(L("Dẫn đường"), "➤", IBlue, Modifier.weight(1f)) { if (ready || trial) go(Screen.NAV) else showNeed = true }
                 Tile(L("Kết nối board"), "⇄", IGreen, Modifier.weight(1f)) { go(Screen.CONNECT) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -253,6 +288,12 @@ fun HomeScreen(go: (Screen) -> Unit) {
                 Tile(L("Tin nhắn & nhạc"), "✉\uFE0E", IOrange, Modifier.weight(1f),
                     badge = if (listenerOn) L("Đã cấp quyền đọc thông báo") else L("Chưa cấp quyền đọc thông báo")) {
                     ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
+            if (unlocked) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Tile("Dev mode", "⚒\uFE0E", IPurple, Modifier.weight(1f)) { go(Screen.DEV) }
+                    Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -782,4 +823,132 @@ fun SettingsScreen(back: () -> Unit) {
             }
         }
     }
+}
+
+
+// ============================ Dev mode ============================
+
+@Composable
+fun DevScreen(back: () -> Unit) {
+    val link by BleLink.link.collectAsState()
+    val boardName by BleLink.boardName.collectAsState()
+    val wifi by WifiLink.ready.collectAsState()
+    val wifiStatus by WifiLink.status.collectAsState()
+    val trial by Prefs.devTrial.collectAsState()
+    val navigating by NavEngine.isNavigating.collectAsState()
+    val sim by NavEngine.simulate.collectAsState()
+
+    var host1 by remember { mutableStateOf(Prefs.wifiHost) }
+    var host2 by remember { mutableStateOf(Prefs.wifiHost2) }
+    var speed by remember { mutableStateOf(Prefs.simSpeedKmh.toFloat()) }
+    var logText by remember { mutableStateOf(AppLog.text()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            logText = AppLog.text()
+            kotlinx.coroutines.delay(1000)
+        }
+    }
+
+    val bleText = when (link) {
+        LinkState.READY -> Lf("đã kết nối %s", boardName)
+        LinkState.SCANNING -> L("đang quét")
+        LinkState.CONNECTING, LinkState.DISCOVERING -> L("đang kết nối")
+        LinkState.AUTHENTICATING -> L("đang xác thực")
+        LinkState.WRONG_PASSWORD -> L("sai mật khẩu")
+        LinkState.IDLE -> L("chưa kết nối")
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 8.dp)) {
+            Text("‹", fontSize = 30.sp, color = IBlue, modifier = Modifier.clickable { back() }.padding(horizontal = 12.dp).align(Alignment.CenterStart))
+            Text("Dev mode", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.Center))
+        }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+            FormSection(
+                L("Chế độ dùng thử"),
+                L("Bật lên thì mục Dẫn đường mở được dù chưa kết nối board. Dữ liệu vẫn được tính và ghi vào nhật ký nhưng không có nơi nhận."),
+            ) {
+                ToggleRow(L("Dùng thử khi chưa có board"), trial) { Prefs.setDevTrial(it) }
+            }
+
+            FormSection(
+                L("Thử nghiệm qua Wi-Fi (bản PC giả lập board)"),
+                L("Điện thoại và máy tính dùng chung Wi-Fi, nhập địa chỉ IP hiện trong cửa sổ TTS Dash trên máy tính (cổng 8765). Có thể nhập 2 IP (vd mạng nhà và mạng điện thoại phát ra): app thử cả hai cùng lúc, IP nào thông thì dùng."),
+            ) {
+                FormRow { PlainField(host1, { host1 = it }, L("IP máy tính 1, vd 192.168.1.20")) }
+                FormDivider()
+                FormRow { PlainField(host2, { host2 = it }, L("IP máy tính 2 (dự phòng)")) }
+                FormDivider()
+                if (wifi) {
+                    FormRow(onClick = { WifiLink.disconnect() }) { Text(L("Ngắt kết nối Wi-Fi"), color = IRed, fontSize = 16.sp) }
+                } else {
+                    FormRow(onClick = { WifiLink.connect(host1, host2) }, enabled = host1.isNotBlank() || host2.isNotBlank()) {
+                        Text(L("Kết nối qua Wi-Fi"), color = IBlue, fontSize = 16.sp)
+                    }
+                }
+                if (wifiStatus.isNotEmpty()) {
+                    FormDivider()
+                    FormRow { Text(wifiStatus, fontSize = 12.sp, color = if (wifi) IGreen else IOrange) }
+                }
+            }
+
+            FormSection(
+                L("Thử chỉ đường"),
+                L("Bật mô phỏng trong màn hình Dẫn đường (công tắc \"Mô phỏng chạy\" hiện khi đã chọn tuyến). Tốc độ này cũng được gửi tới board và quyết định mức zoom bản đồ."),
+            ) {
+                FormRow {
+                    Column(Modifier.fillMaxWidth()) {
+                        Row {
+                            Text(L("Tốc độ xe giả lập"), Modifier.weight(1f), fontSize = 16.sp)
+                            Text("${speed.toInt()} km/h", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Slider(value = speed, onValueChange = { speed = it; Prefs.simSpeedKmh = it.toInt().toDouble() }, valueRange = 5f..120f)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (v in listOf(15, 30, 50, 80, 100)) {
+                                OutlinedButton(
+                                    onClick = { speed = v.toFloat(); Prefs.simSpeedKmh = v.toDouble() },
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = 32.dp),
+                                ) { Text("$v", fontSize = 13.sp) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            FormSection(L("Trạng thái")) {
+                DevRow("Bluetooth", bleText)
+                FormDivider()
+                DevRow("Wi-Fi (PC)", if (wifi) L("đã kết nối") else L("chưa kết nối"))
+                FormDivider()
+                DevRow(L("Đang dẫn đường"), if (navigating) (if (sim) L("có (mô phỏng)") else L("có")) else L("không"))
+                FormDivider()
+                DevRow(L("Gói đã gửi"), "${NavEngine.sentTotal}")
+            }
+
+            FormSection(L("Nhật ký")) {
+                FormRow {
+                    Text(
+                        logText.lines().takeLast(40).joinToString("\n").ifEmpty { "-" },
+                        fontSize = 10.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, color = IGray,
+                    )
+                }
+            }
+
+            FormSection(null, L("Mở lại bằng cách bấm logo TTS Dash 10 lần liên tục ở màn hình chính.")) {
+                FormRow(onClick = {
+                    Prefs.setDevTrial(false)
+                    Prefs.setDevUnlocked(false)
+                    WifiLink.disconnect()
+                    back()
+                }) { Text(L("Tắt Dev mode"), color = IRed, fontSize = 16.sp) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DevRow(a: String, b: String) = FormRow {
+    Text(a, Modifier.weight(1f), fontSize = 15.sp)
+    Text(b, fontSize = 15.sp, color = IGray, textAlign = TextAlign.End)
 }

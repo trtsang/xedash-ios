@@ -6,6 +6,25 @@ fun L(vi: String): String = if (Prefs.lang.value == "en") (EN[vi] ?: vi) else vi
 fun Lf(vi: String, vararg args: Any?): String = String.format(L(vi), *args)
 
 private val EN = mapOf(
+    // Dev mode
+    "Đã bật Dev mode" to "Dev mode enabled", "Còn %d lần nữa để bật Dev mode" to "%d more taps to enable Dev mode",
+    "Đã kết nối PC giả lập (Wi-Fi)" to "Connected to PC simulator (Wi-Fi)", "Chế độ dùng thử" to "Trial mode",
+    "Không có board, dữ liệu chỉ ghi vào nhật ký" to "No board, data is only written to the log",
+    "Bật lên thì mục Dẫn đường mở được dù chưa kết nối board. Dữ liệu vẫn được tính và ghi vào nhật ký nhưng không có nơi nhận." to "Lets Navigate open without a board. Data is still computed and logged but has no receiver.",
+    "Dùng thử khi chưa có board" to "Trial mode (no board)",
+    "Thử nghiệm qua Wi-Fi (bản PC giả lập board)" to "Wi-Fi test (PC board simulator)",
+    "Điện thoại và máy tính dùng chung Wi-Fi, nhập địa chỉ IP hiện trong cửa sổ TTS Dash trên máy tính (cổng 8765). Có thể nhập 2 IP (vd mạng nhà và mạng điện thoại phát ra): app thử cả hai cùng lúc, IP nào thông thì dùng." to "Put the phone and the computer on the same Wi-Fi and enter the IP shown in the TTS Dash window on the computer (port 8765). You can enter 2 IPs (e.g. home network and the phone's hotspot): the app tries both at once and uses the one that answers.",
+    "IP máy tính 1, vd 192.168.1.20" to "Computer IP 1, e.g. 192.168.1.20", "IP máy tính 2 (dự phòng)" to "Computer IP 2 (backup)",
+    "Ngắt kết nối Wi-Fi" to "Disconnect Wi-Fi", "Kết nối qua Wi-Fi" to "Connect over Wi-Fi",
+    "Đang kết nối tới %s..." to "Connecting to %s...", "Đã kết nối tới PC %s" to "Connected to PC %s", "Mất kết nối tới PC %s" to "Lost connection to PC %s",
+    "Chưa tới được PC: %s. Kiểm tra: cùng Wi-Fi, đúng IP, đã bấm Cho phép ở tường lửa Windows." to "Cannot reach the PC: %s. Check: same Wi-Fi, correct IP, and you allowed the app in Windows Firewall.",
+    "Thử chỉ đường" to "Test navigation", "Tốc độ xe giả lập" to "Simulated speed",
+    "Bật mô phỏng trong màn hình Dẫn đường (công tắc \"Mô phỏng chạy\" hiện khi đã chọn tuyến). Tốc độ này cũng được gửi tới board và quyết định mức zoom bản đồ." to "Turn on simulation in the Navigate screen (the \"Simulate driving\" switch appears once a route is chosen). This speed is also sent to the board and sets the map zoom.",
+    "Trạng thái" to "Status", "đã kết nối %s" to "connected to %s", "đang quét" to "scanning", "đang kết nối" to "connecting",
+    "đang xác thực" to "authenticating", "sai mật khẩu" to "wrong password", "chưa kết nối" to "not connected", "đã kết nối" to "connected",
+    "có (mô phỏng)" to "yes (simulated)", "có" to "yes", "không" to "no", "Gói đã gửi" to "Packets sent",
+    "Nhật ký" to "Log", "Tắt Dev mode" to "Turn off Dev mode",
+    "Mở lại bằng cách bấm logo TTS Dash 10 lần liên tục ở màn hình chính." to "Re-enable by tapping the TTS Dash logo 10 times in a row on the home screen.",
     // Man hinh chinh
     "Dẫn đường" to "Navigate", "Kết nối board" to "Connect board", "Cài đặt" to "Settings",
     "Tin nhắn & nhạc" to "Messages & music", "Phiên bản %s" to "Version %s",

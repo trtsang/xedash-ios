@@ -7,6 +7,7 @@ class TtsApp : Application() {
         super.onCreate()
         Prefs.init(this)
         BleLink.init(this)
+        WifiLink.init(this)
         BleLink.onReady = {
             Events.onReady()
             NavEngine.onBoardReady()

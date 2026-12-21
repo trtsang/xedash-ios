@@ -100,6 +100,7 @@ object NavEngine {
     private var lastRealAt = 0L
     private var simDist = 0.0
     private var sentCount = 0
+    val sentTotal: Int get() = sentCount
     private val mapHz = 10.0
 
     private val sendTick = object : Runnable {
@@ -189,7 +190,7 @@ object NavEngine {
         main.removeCallbacks(sendTick); main.removeCallbacks(simTick)
         packet.value = null
         offRoute.value = false
-        BleLink.sendNav(NavPacket.clearPacket())
+        Link.sendNav(NavPacket.clearPacket())
     }
 
     fun clearRoute() {
@@ -277,7 +278,7 @@ object NavEngine {
         var range = base
         val dTurn = pk.distanceToTurn.toDouble()
         if (dTurn > range && dTurn < base * 1.8) range = min(dTurn * 1.15, base * 1.8)
-        val budget = min(40, max(4, (BleLink.maxWrite - 6) / 4))
+        val budget = min(40, max(4, (Link.maxWrite - 6) / 4))
         val md = p.mapData(f.ll, mapHeading, prog.along, range, budget)
         md.heading = mapHeading.roundToInt()
         md.speedKmh = if (f.speed >= 0) kmh.roundToInt() else 0xFFFF
@@ -286,7 +287,7 @@ object NavEngine {
         mapData = if (md.points.size >= 2) md.encode() else null
 
         side.ensureLoaded(f.ll)
-        sideData = side.packets(f.ll, mapHeading, range, BleLink.maxWrite)
+        sideData = side.packets(f.ll, mapHeading, range, Link.maxWrite)
     }
 
     // ---- Gui ----
@@ -297,14 +298,14 @@ object NavEngine {
         val pk = packet.value
         if (now - lastNavSend >= 500 && pk != null) {
             lastNavSend = now
-            BleLink.sendNav(pk.encode())
+            Link.sendNav(pk.encode())
             sentCount++
         }
         val m = mapData
         if (m != null) {
-            if (BleLink.hasBacklog) return   // nghen: bo khung nay, khung sau moi hon
-            BleLink.sendNav(m)
-            for (d in sideData) BleLink.sendNav(d)
+            if (Link.hasBacklog) return   // nghen: bo khung nay, khung sau moi hon
+            Link.sendNav(m)
+            for (d in sideData) Link.sendNav(d)
         }
     }
 

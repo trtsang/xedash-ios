@@ -14,8 +14,27 @@ object Prefs {
     private val _theme = MutableStateFlow(0)          // 0 theo he thong, 1 sang, 2 toi
     val theme: StateFlow<Int> get() = _theme
 
+    // Dev mode (mo bang cach bam logo 10 lan o man hinh chinh, giong app iPhone)
+    private val _devUnlocked = MutableStateFlow(false)
+    val devUnlocked: StateFlow<Boolean> get() = _devUnlocked
+    private val _devTrial = MutableStateFlow(false)
+    val devTrial: StateFlow<Boolean> get() = _devTrial
+
+    fun setDevUnlocked(v: Boolean) { sp.edit().putBoolean("devUnlocked", v).apply(); _devUnlocked.value = v }
+    fun setDevTrial(v: Boolean) { sp.edit().putBoolean("devTrial", v).apply(); _devTrial.value = v }
+
+    var wifiHost: String
+        get() = sp.getString("wifiHost", "") ?: ""
+        set(v) { sp.edit().putString("wifiHost", v).apply() }
+
+    var wifiHost2: String
+        get() = sp.getString("wifiHost2", "") ?: ""
+        set(v) { sp.edit().putString("wifiHost2", v).apply() }
+
     fun init(ctx: Context) {
         sp = ctx.getSharedPreferences("ttsdash", Context.MODE_PRIVATE)
+        _devUnlocked.value = sp.getBoolean("devUnlocked", false)
+        _devTrial.value = sp.getBoolean("devTrial", false)
         _lang.value = if (sp.getString("lang", "vi") == "en") "en" else "vi"
         _theme.value = sp.getInt("theme", 0)
     }
