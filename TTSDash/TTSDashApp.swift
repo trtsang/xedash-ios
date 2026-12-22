@@ -38,6 +38,7 @@ final class AppCore {
         }
         nav.isBusy = { !wifi.isReady && ble.hasBacklog }
         nav.extraStats = { ble.takeStats() }
+        nav.protoProvider = { wifi.isReady ? 1 : ble.boardProto }   // Wi-Fi toi may tinh gia lap: luon giao thuc 1
         nav.setBackground(background)
         // Anh bia nhac: board bao ten bai, app tim anh tren internet roi gui xuong board
         let art = ArtworkFetcher.shared

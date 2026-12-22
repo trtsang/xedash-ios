@@ -43,6 +43,9 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
     private let lastBoardKey = "lastBoardID"
 
+    /// Phien ban giao thuc ban do board bao qua ACTION 0x05: 1 = cu (gui duong nhanh moi khung), 2 = tap duong nhanh thua o he truc neo.
+    /// Mac dinh 1 cho toi khi board bao (board cu khong bao). Dat lai 1 moi lan ket noi / mat ket noi.
+    private(set) var boardProto = 1
     /// Board bao bai dang phat (de app tim anh bia) / bao ket qua nhan anh bia. Chay tren luong chinh.
     var onNowPlaying: ((NowPlaying) -> Void)?
     var onArtAck: ((UInt32, UInt8) -> Void)?
@@ -137,6 +140,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: lastBoardKey)
         boardName = peripheral.name ?? "TTS Dash"
+        boardProto = 1
         AppLog.shared.add("BLE", "đã kết nối \(boardName) (\(RunState.background ? "chạy nền" : "đang mở"))")
         link = .discovering
         peripheral.discoverServices([BLEID.service])
@@ -149,6 +153,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        boardProto = 1
         AppLog.shared.add("BLE", "MẤT KẾT NỐI board (\(RunState.background ? "chạy nền" : "đang mở")): \(error?.localizedDescription ?? "không có lỗi")")
         navChar = nil
         cfgChar = nil
@@ -334,6 +339,9 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             onNowPlaying?(np)
         } else if code == 0x04 && b.count >= 6 {
             onArtAck?(u32(b, 1), b[5])
+        } else if code == 0x05 && b.count >= 2 {
+            boardProto = Int(b[1])
+            AppLog.shared.add("BLE", "board dùng giao thức bản đồ \(boardProto)" + (boardProto >= 2 ? " (gửi đường nhánh thưa, board tự dịch chuyển)" : ""))
         }
     }
 

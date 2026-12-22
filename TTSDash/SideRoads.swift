@@ -13,6 +13,13 @@ struct SideSelection {
     let roads: [[(Double, Double)]]
     let waters: [[(Double, Double)]]
     let createdAt: Date
+    var serial = 0   // Navigator danh so moi lan chon (de biet tap nao da gui cho board o giao thuc 2)
+
+    func withSerial(_ n: Int) -> SideSelection {
+        var c = self
+        c.serial = n
+        return c
+    }
 }
 
 /// Phep bien doi tu he toa do xe luc neo (A) sang he toa do xe hien tai (C):
@@ -615,6 +622,54 @@ final class SideRoadStore {
         return out
     }
 
+    /// GIAO THUC 2: dong goi tap da chon (he truc xe luc neo, KHONG cat theo khung hien thi) thanh cac goi 0x04 (ho) + 0x03 (duong),
+    /// toa do DECIMET (0.1 m), byte co them bit2 = v2 va bit3..7 = ma tap (0..31). Board giu tap nay va tu dich chuyen / xoay theo
+    /// phep bien doi trong goi ban do (xem phone_link.cpp "Giao thuc 2"), nen chi can gui lai moi vai giay thay vi moi khung.
+    func v2Packets(_ s: SideSelection, id: Int, maxWrite: Int) -> [Data] {
+        let limit = max(60, min(maxWrite, 240))
+        let flagBits = UInt8(4 | ((id & 31) << 3))
+        var roadsOut: [[(Int, Int)]] = []
+        var total = 0
+        for line in s.roads {
+            if roadsOut.count >= 48 { break }
+            let p = SideRoadStore.toDecimeters(line)
+            if p.count < 2 || p.count > 16 { continue }
+            if total + p.count > 320 { continue }
+            roadsOut.append(p)
+            total += p.count
+        }
+        var watersOut: [[(Int, Int)]] = []
+        var wtotal = 0
+        for ring in s.waters {
+            if watersOut.count >= 8 { break }
+            let p = SideRoadStore.toDecimeters(ring)
+            if p.count < 3 { continue }
+            if wtotal + p.count > 160 { continue }
+            watersOut.append(p)
+            wtotal += p.count
+        }
+        return SideRoadStore.chunk(code: 0x04, polys: watersOut, limit: limit, flagBits: flagBits)
+            + SideRoadStore.chunk(code: 0x03, polys: roadsOut, limit: limit, flagBits: flagBits)
+    }
+
+    /// So nguyen 16 bit co dau, little-endian (cat ve gioi han int16).
+    static func le16Bytes(_ v: Int) -> [UInt8] {
+        let u = UInt16(bitPattern: Int16(clamping: v))
+        return [UInt8(u & 0xFF), UInt8(u >> 8)]
+    }
+
+    /// Met -> decimet (so nguyen), bo diem lien tiep trung nhau.
+    private static func toDecimeters(_ pts: [(Double, Double)]) -> [(Int, Int)] {
+        var out: [(Int, Int)] = []
+        out.reserveCapacity(pts.count)
+        for p in pts {
+            let q = (safeInt((p.0 * 10).rounded()), safeInt((p.1 * 10).rounded()))
+            if let l = out.last, l.0 == q.0, l.1 == q.1 { continue }
+            out.append(q)
+        }
+        return out
+    }
+
     /// Lam tron sang so nguyen (met), bo diem lien tiep trung nhau.
     private static func toInts(_ pts: [(Double, Double)]) -> [(Int, Int)] {
         var out: [(Int, Int)] = []
@@ -628,7 +683,7 @@ final class SideRoadStore {
     }
 
     /// Chia danh sach doan thanh cac goi <= limit byte. Luon tra ve it nhat 1 goi (rong) de board xoa du lieu cu.
-    private static func chunk(code: UInt8, polys: [[(Int, Int)]], limit: Int) -> [Data] {
+    private static func chunk(code: UInt8, polys: [[(Int, Int)]], limit: Int, flagBits: UInt8 = 0) -> [Data] {
         var chunks: [[[(Int, Int)]]] = []
         var cur: [[(Int, Int)]] = []
         var size = 3
@@ -650,7 +705,9 @@ final class SideRoadStore {
             return [UInt8(u & 0xFF), UInt8(u >> 8)]
         }
         return chunks.enumerated().map { (i, ch) in
-            var d = Data([code, (i == 0 ? 1 : 0) | (i == chunks.count - 1 ? 2 : 0), UInt8(ch.count)])
+            let first: UInt8 = i == 0 ? 1 : 0
+            let last: UInt8 = i == chunks.count - 1 ? 2 : 0
+            var d = Data([code, first | last | flagBits, UInt8(ch.count)])
             for p in ch {
                 d.append(UInt8(p.count))
                 for (x, y) in p {

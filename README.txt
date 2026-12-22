@@ -84,3 +84,16 @@ Hiện tượng: chuyển sang app khác (Zalo...) một lúc thì bản đồ t
 - Nhật ký chẩn đoán mới (Dev mode -> Xem nhật ký): mỗi 30 giây có dòng `NEN` ghi nhịp gửi có bị trễ không, GPS có bị cách quãng không, hàng đợi Bluetooth, máy có nóng / bật tiết kiệm pin không, RAM còn trống, số lần tải OSM thành công/thất bại. Dòng `BLE` ghi lúc kết nối/mất kết nối kèm đang chạy nền hay đang mở. Dòng `THOAT` (iOS gửi lại sau ~1 ngày) cho biết iOS đã tắt app vì lý do gì (hết RAM, quá CPU...).
 
 Nếu vẫn bị: dẫn đường, ra Zalo khoảng 5-10 phút cho tới khi board mất đường, mở lại app, vào Xem nhật ký, bấm sao chép rồi gửi mình toàn bộ (đặc biệt các dòng `NEN`, `BLE`, `DUONG`, `RAM`).
+
+## G. Bản 0.13.0 + firmware v0.16: đường nhánh gửi thưa (giao thức bản đồ 2)
+
+Trước đây app gửi lại TOÀN BỘ đường nhánh/hồ nước 10 lần/giây (~10-18 KB/giây qua Bluetooth), nên khi Bluetooth bị chậm (app chạy nền, điện thoại đang phát nhạc qua tai nghe Bluetooth...) thì phần nặng nhất là đường nhánh rớt trước, rồi tới bản đồ, rồi tới chỉ đường.
+
+Bản này (cần nạp firmware v0.16 cho board; board cũ vẫn chạy bình thường như 0.12.0):
+- Board báo cho app biết nó hiểu "giao thức 2" ngay khi kết nối (dòng nhật ký `BLE: board dùng giao thức bản đồ 2`).
+- App chỉ gửi tập đường nhánh/hồ nước mỗi vài giây (khi xe đi thêm ~1/4 tầm nhìn, quay > 7 độ, hoặc có dữ liệu OSM mới; và gửi lại mỗi 6 giây phòng rớt gói), tọa độ theo vị trí xe lúc chọn. Mỗi khung bản đồ chỉ kèm thêm 7 byte "xe đã dịch chuyển/xoay bao nhiêu so với lúc chọn" để board tự dịch tập đường nhánh theo xe. Lưu lượng Bluetooth cho đường nhánh giảm khoảng 15-20 lần.
+- Board giữ tập đường nhánh tới 20 giây (cũ: 4 giây), nhưng bản đồ chính vẫn phải mới hơn 4 giây mới hiển thị.
+- Nếu tập đường nhánh và bản đồ lệch mã (tập mới chưa tới / rớt gói) thì board giữ hình cũ 1,5 giây rồi ẩn đường nhánh tới khi khớp lại.
+- Kết nối Wi-Fi tới máy tính giả lập vẫn dùng giao thức 1 (như cũ).
+
+Nhật ký `NEN` (30 giây một dòng) có thêm "giao thức N" và "gửi X tập đường nhánh (Y B)".

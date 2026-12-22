@@ -78,6 +78,17 @@ final class Navigator: ObservableObject {
     private var selecting = false
     private let selectQueue = DispatchQueue(label: "ttsdash.side.select", qos: .utility)
     private var inBackground = false
+    // Giao thuc 2 (board v0.16+): tap duong nhanh / ho gui THUA (vai giay mot lan, he truc xe luc neo); moi khung ban do chi kem phep
+    // bien doi (dich + xoay) de board tu dua tap ve vi tri xe hien tai. Giam luong Bluetooth ~10-20 lan so voi gui lai moi khung.
+    /// Phien ban giao thuc ban do board dang dung (1 = gui duong nhanh moi khung, 2 = tap thua). Do noi khac cung cap.
+    var protoProvider: () -> Int = { 1 }
+    private var sentSel: SideSelection?          // tap da dua cho board (giao thuc 2)
+    private var sentId = 0                       // ma tap (0...31) cua sentSel
+    private var nextId = 0
+    private var sentAt = Date.distantPast
+    private var lastProto = 1
+    private var selSerial = 0
+    private var mapPose: (c: CLLocationCoordinate2D, heading: Double)?   // tu the xe luc dung goi ban do mapData
     /// Thong ke de ghi nhat ky chan doan moi 30 giay (xem heartbeat())
     private struct Diag {
         var ticks = 0
@@ -90,6 +101,8 @@ final class Navigator: ObservableObject {
         var selects = 0
         var selectMsMax = 0
         var gpsKicks = 0
+        var setsSent = 0
+        var setBytes = 0
     }
     private var diag = Diag()
     /// Thong ke them (Bluetooth...) do noi khac cung cap, ghi cung nhat ky.
@@ -203,6 +216,8 @@ final class Navigator: ObservableObject {
         mapData = nil
         sideData = []
         selection = nil
+        sentSel = nil
+        mapPose = nil
         diag = Diag()
         stopTimers()
         lastNavSend = .distantPast
@@ -438,7 +453,9 @@ final class Navigator: ObservableObject {
         let dTurn = Double(livePacket?.distanceToTurn ?? 0)
         // Phong to tu dong: cho re o xa thi giu muc zoom co ban; gan toi thi thu xa dan de thay cho re, toi da 2.2 lan
         if dTurn > range && dTurn < base * 1.8 { range = min(dTurn * 1.15, base * 1.8) }
-        let budget = min(app40, max(4, (maxWriteProvider() - 6) / 4))
+        // Goi ban do = 6 byte dau + 4 byte / diem + 6 byte mo rong (huong, gio den, toc do) [+ 7 byte mo rong v2]
+        let extra = protoProvider() >= 2 ? 19 : 12
+        let budget = min(app40, max(4, (maxWriteProvider() - extra) / 4))
         var md = plan.mapData(at: loc.coordinate, heading: mapHeading, along: p.along,
                               range: range, maxPoints: budget)
         md.heading = safeInt(mapHeading.rounded())
@@ -456,7 +473,10 @@ final class Navigator: ObservableObject {
         // moi khung chi chieu ket qua da chon sang vi tri / huong hien tai (vai tram diem).
         sideStore.ensureLoaded(near: loc.coordinate)
         refreshSelection(at: loc.coordinate, heading: mapHeading, range: range)
-        if let sel = selection {
+        mapPose = (loc.coordinate, mapHeading)
+        if protoProvider() >= 2 {
+            sideData = []   // giao thuc 2: tap gui thua trong tickSend, khong chieu / gui moi khung
+        } else if let sel = selection {
             sideData = sideStore.project(sel, at: loc.coordinate, heading: mapHeading, range: range, maxWrite: maxWriteProvider())
         } else {
             sideData = sideStore.emptyPackets(maxWrite: maxWriteProvider())
@@ -494,11 +514,12 @@ final class Navigator: ObservableObject {
         let store = sideStore
         selectQueue.async { [weak self] in
             let t0 = Date()
-            let s = store.select(at: c, heading: heading, range: range)
+            let fresh = store.select(at: c, heading: heading, range: range)
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                self.selection = s
+                self.selSerial += 1
+                self.selection = fresh.withSerial(self.selSerial)
                 self.selecting = false
                 self.diag.selects += 1
                 if ms > self.diag.selectMsMax { self.diag.selectMsMax = ms }
@@ -512,7 +533,8 @@ final class Navigator: ObservableObject {
         let d = diag
         diag = Diag()
         diag.lastTick = d.lastTick
-        let a = "30 s qua: nhịp gửi \(d.ticks) lần (trễ tối đa \(d.tickGapMaxMs) ms), gửi \(d.framesSent) khung, bỏ \(d.framesSkipped) khung nghẽn"
+        let proto = protoProvider()
+        let a = "30 s qua: giao thức \(proto), nhịp gửi \(d.ticks) lần (trễ tối đa \(d.tickGapMaxMs) ms), gửi \(d.framesSent) khung, bỏ \(d.framesSkipped) khung nghẽn, gửi \(d.setsSent) tập đường nhánh (\(d.setBytes) B)"
         let b = "GPS \(d.gpsFixes) lần (cách nhau tối đa \(d.gpsGapMaxMs) ms, phải dùng GPS đánh thức gửi \(d.gpsKicks) lần), chọn đường nhánh \(d.selects) lần (tối đa \(d.selectMsMax) ms)"
         let c = "máy \(DeviceInfo.thermalText()), tiết kiệm pin \(DeviceInfo.lowPower() ? "BẬT" : "tắt"), RAM trống \(MemInfo.headroomMB()) MB"
         AppLog.shared.add("NEN", a + ", " + b + ", " + c)
@@ -560,10 +582,61 @@ final class Navigator: ObservableObject {
             diag.framesSkipped += 1
             return
         }
+        let proto = protoProvider()
+        if proto != lastProto {   // vua doi giao thuc (ket noi lai / board khoi dong lai): board chua co tap nao -> gui lai tu dau
+            lastProto = proto
+            sentSel = nil
+        }
         if let m = mapData {
-            onSend?(m)
-            for d in sideData { onSend?(d) }
+            if proto >= 2 {
+                sendMapV2(m, now: now)
+            } else {
+                onSend?(m)
+                for d in sideData { onSend?(d) }
+            }
             diag.framesSent += 1
         }
+    }
+
+    /// Giao thuc 2: neu co tap duong nhanh moi (hoac da > 6 s ke tu lan gui truoc, de board khoi mat khi rot goi) thi gui TRUOC,
+    /// roi gui goi ban do kem phep bien doi (tap tren board) -> vi tri / huong hien tai. Hang doi Bluetooth giu nguyen thu tu nen
+    /// board luon nhan tap truoc goi ban do tham chieu no.
+    private func sendMapV2(_ map: Data, now: Date) {
+        if let latest = selection {
+            var sendNew = false
+            if let sent = sentSel {
+                if latest.serial != sent.serial { sendNew = true }
+            } else {
+                sendNew = true
+            }
+            let resend = !sendNew && now.timeIntervalSince(sentAt) >= 6
+            if sendNew || resend {
+                if sendNew {
+                    sentId = nextId
+                    nextId = (nextId + 1) & 31
+                    sentSel = latest
+                }
+                sentAt = now
+                if let sel = sentSel {
+                    let pk = sideStore.v2Packets(sel, id: sentId, maxWrite: maxWriteProvider())
+                    var bytes = 0
+                    for d in pk {
+                        onSend?(d)
+                        bytes += d.count
+                    }
+                    diag.setsSent += 1
+                    diag.setBytes += bytes
+                }
+            }
+        }
+        var out = map
+        if let sel = sentSel, let pose = mapPose {
+            let d = FrameDelta(anchor: sel.anchor, anchorHeading: sel.heading, current: pose.c, currentHeading: pose.heading)
+            out.append(UInt8(sentId & 31))
+            out.append(contentsOf: SideRoadStore.le16Bytes(safeInt((d.tx * 10).rounded())))
+            out.append(contentsOf: SideRoadStore.le16Bytes(safeInt((d.ty * 10).rounded())))
+            out.append(contentsOf: SideRoadStore.le16Bytes(safeInt((d.deg * 10).rounded())))
+        }
+        onSend?(out)
     }
 }
