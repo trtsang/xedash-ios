@@ -82,6 +82,8 @@ final class Navigator: ObservableObject {
     // bien doi (dich + xoay) de board tu dua tap ve vi tri xe hien tai. Giam luong Bluetooth ~10-20 lan so voi gui lai moi khung.
     /// Phien ban giao thuc ban do board dang dung (1 = gui duong nhanh moi khung, 2 = tap thua). Do noi khac cung cap.
     var protoProvider: () -> Int = { 1 }
+    var dropEpochProvider: () -> Int = { 0 }     // so lan hang doi Bluetooth bi bo bot (doi -> gui lai tap duong nhanh)
+    private var seenDropEpoch = 0
     private var sentSel: SideSelection?          // tap da dua cho board (giao thuc 2)
     private var sentId = 0                       // ma tap (0...31) cua sentSel
     private var nextId = 0
@@ -602,6 +604,9 @@ final class Navigator: ObservableObject {
     /// roi gui goi ban do kem phep bien doi (tap tren board) -> vi tri / huong hien tai. Hang doi Bluetooth giu nguyen thu tu nen
     /// board luon nhan tap truoc goi ban do tham chieu no.
     private func sendMapV2(_ map: Data, now: Date) {
+        let epoch = dropEpochProvider()
+        let dropped = epoch != seenDropEpoch
+        seenDropEpoch = epoch
         if let latest = selection {
             var sendNew = false
             if let sent = sentSel {
@@ -609,7 +614,7 @@ final class Navigator: ObservableObject {
             } else {
                 sendNew = true
             }
-            let resend = !sendNew && now.timeIntervalSince(sentAt) >= 6
+            let resend = !sendNew && (dropped || now.timeIntervalSince(sentAt) >= 6)
             if sendNew || resend {
                 if sendNew {
                     sentId = nextId

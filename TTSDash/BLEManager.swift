@@ -46,6 +46,9 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     /// Phien ban giao thuc ban do board bao qua ACTION 0x05: 1 = cu (gui duong nhanh moi khung), 2 = tap duong nhanh thua o he truc neo.
     /// Mac dinh 1 cho toi khi board bao (board cu khong bao). Dat lai 1 moi lan ket noi / mat ket noi.
     private(set) var boardProto = 1
+    /// Tang 1 moi lan hang doi Bluetooth bi bo bot (nghen / mat ket noi). Giao thuc 2 chi gui tap duong nhanh thua, goi cua tap co the
+    /// nam trong so bi bo -> Navigator thay so nay doi thi gui lai tap.
+    private(set) var dropEpoch = 0
     /// Board bao bai dang phat (de app tim anh bia) / bao ket qua nhan anh bia. Chay tren luong chinh.
     var onNowPlaying: ((NowPlaying) -> Void)?
     var onArtAck: ((UInt32, UInt8) -> Void)?
@@ -396,7 +399,11 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     var hasBacklog: Bool { !pending.isEmpty }
 
     func sendNav(_ data: Data) {
-        guard link == .ready, let p = peripheral, let c = navChar else { pending.removeAll(); return }
+        guard link == .ready, let p = peripheral, let c = navChar else {
+            if !pending.isEmpty { dropEpoch += 1 }
+            pending.removeAll()
+            return
+        }
         if data.first == 0x00 { pending.removeAll() }          // ket thuc chi dan: bo moi goi cu
         else if pending.count > 30 {
             // nghen: bo hang doi cu (ban do / duong nhanh se co khung moi ngay sau) nhung GIU goi chi dan 0x01 moi nhat vi no quan trong nhat
@@ -404,6 +411,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             pending.removeAll()
             if let k = keep { pending.append(k) }
             statOverflow += 1
+            dropEpoch += 1
         }
         if data.first == 0x01 { pending.removeAll { $0.first == 0x01 } }   // chi can goi chi dan moi nhat dang cho
         pending.append(data)
