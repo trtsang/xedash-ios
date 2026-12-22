@@ -137,16 +137,19 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: lastBoardKey)
         boardName = peripheral.name ?? "TTS Dash"
+        AppLog.shared.add("BLE", "đã kết nối \(boardName) (\(RunState.background ? "chạy nền" : "đang mở"))")
         link = .discovering
         peripheral.discoverServices([BLEID.service])
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        AppLog.shared.add("BLE", "kết nối thất bại (\(RunState.background ? "chạy nền" : "đang mở")): \(error?.localizedDescription ?? "không rõ")")
         info = Lf("Không kết nối được: %@", error?.localizedDescription ?? L("lỗi không rõ"))
         retryIfWanted()
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        AppLog.shared.add("BLE", "MẤT KẾT NỐI board (\(RunState.background ? "chạy nền" : "đang mở")): \(error?.localizedDescription ?? "không có lỗi")")
         navChar = nil
         cfgChar = nil
         actChar = nil
@@ -387,8 +390,9 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func sendNav(_ data: Data) {
         guard link == .ready, let p = peripheral, let c = navChar else { pending.removeAll(); return }
         if data.first == 0x00 { pending.removeAll() }          // ket thuc chi dan: bo moi goi cu
-        else if pending.count > 30 { pending.removeAll() }     // nghen: bo goi cu, goi moi se den ngay sau
+        else if pending.count > 30 { pending.removeAll(); statOverflow += 1 }   // nghen: bo goi cu, goi moi se den ngay sau
         pending.append(data)
+        if pending.count > statMaxPending { statMaxPending = pending.count }
         flushPending(p, c)
     }
 
@@ -396,10 +400,29 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         while let d = pending.first, p.canSendWriteWithoutResponse {
             p.writeValue(d, for: c, type: .withoutResponse)
             pending.removeFirst()
+            statWrites += 1
         }
     }
 
+    // Thong ke cho nhat ky chan doan (Navigator.heartbeat goi moi 30 giay)
+    private var statMaxPending = 0
+    private var statWrites = 0
+    private var statReady = 0
+    private var statOverflow = 0
+
+    /// Tra ve thong ke tu lan goi truoc roi dat lai: hang doi toi da, so goi da ghi, so lan Bluetooth bao "san sang ghi tiep",
+    /// so lan phai bo hang doi vi nghen.
+    func takeStats() -> String {
+        let s = "BLE: hàng đợi tối đa \(statMaxPending) gói, đã ghi \(statWrites) gói, \(statReady) lần báo sẵn sàng, bỏ hàng đợi vì nghẽn \(statOverflow) lần, còn chờ \(pending.count), maxWrite \(maxWrite) B, trạng thái \(link)"
+        statMaxPending = pending.count
+        statWrites = 0
+        statReady = 0
+        statOverflow = 0
+        return s
+    }
+
     func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        statReady += 1
         if let c = navChar { flushPending(peripheral, c) }   // chi duong truoc (can ngay), anh bia sau
         if let c = artChar { flushArt(peripheral, c) }
     }

@@ -115,7 +115,38 @@ final class CrashReporter: NSObject, MXMetricManagerSubscriber {
                     if names.isEmpty { AppLog.shared.add("SAP", "Ngăn xếp (thô): " + String(js.prefix(1500))) }
                 }
             }
+            // iOS tu bao khi app dung qua nhieu CPU hoac bi treo (day la dau hieu app nen bi bop CPU / se bi tat)
+            for c in p.cpuExceptionDiagnostics ?? [] {
+                let cpu = safeInt(c.totalCPUTime.converted(to: .seconds).value)
+                let win = safeInt(c.totalSampledTime.converted(to: .seconds).value)
+                AppLog.shared.add("SAP", "iOS báo app dùng quá nhiều CPU: \(cpu) s CPU trong \(win) s (ver \(c.applicationVersion))")
+            }
+            for h in p.hangDiagnostics ?? [] {
+                let sec = safeInt(h.hangDuration.converted(to: .seconds).value)
+                AppLog.shared.add("SAP", "iOS báo app bị treo \(sec) s (ver \(h.applicationVersion))")
+            }
         }
     }
-    func didReceive(_ payloads: [MXMetricPayload]) {}
+
+    /// Thong ke 24 gio cua iOS ve LY DO app bi tat khi dang o nen (het RAM, qua CPU, thieu RAM he thong, het gio tac vu nen...).
+    /// Day la bang chung ro nhat cho cau hoi "vi sao chay nen mot luc thi mat chi dan".
+    func didReceive(_ payloads: [MXMetricPayload]) {
+        for p in payloads {
+            guard let ex = p.applicationExitMetrics else { continue }
+            let bg = ex.backgroundExitData
+            let fg = ex.foregroundExitData
+            var t = "Lý do iOS tắt app (thống kê 24 giờ) - lúc chạy nền: bình thường \(bg.cumulativeNormalAppExitCount)"
+            t += ", hết RAM \(bg.cumulativeMemoryResourceLimitExitCount)"
+            t += ", thiếu RAM hệ thống \(bg.cumulativeMemoryPressureExitCount)"
+            t += ", quá CPU \(bg.cumulativeCPUResourceLimitExitCount)"
+            t += ", watchdog \(bg.cumulativeAppWatchdogExitCount)"
+            t += ", hết giờ tác vụ nền \(bg.cumulativeBackgroundTaskAssertionTimeoutExitCount)"
+            t += ", bất thường \(bg.cumulativeAbnormalExitCount)"
+            t += " | lúc đang mở: bình thường \(fg.cumulativeNormalAppExitCount)"
+            t += ", hết RAM \(fg.cumulativeMemoryResourceLimitExitCount)"
+            t += ", watchdog \(fg.cumulativeAppWatchdogExitCount)"
+            t += ", bất thường \(fg.cumulativeAbnormalExitCount)"
+            AppLog.shared.add("THOAT", t)
+        }
+    }
 }

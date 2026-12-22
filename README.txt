@@ -72,3 +72,15 @@ Trước đây bản đồ 3D nghiêng 50 độ + vẽ lại giao diện ~10 l�
 Nên cài đặt trên iPhone: **Cài đặt → TTS Dash → Vị trí = "Luôn luôn"**, bật **Vị trí chính xác**, bật **Làm mới ứng dụng trong nền**. Tắt **Chế độ nguồn điện thấp** khi đi đường dài.
 
 Xem app ăn bao nhiêu RAM: bật Dev mode, vào **Xem nhật ký**, tìm các dòng có nhãn `RAM` (mỗi 30 giây khi đang dẫn đường, ghi rõ app đang mở hay chạy nền) và `APP`. Màn hình Dev mode có thêm dòng "RAM app đang dùng", "Chạy nền / quyền vị trí" và "Chuyến đi đã lưu". Nếu app vẫn bị tắt, gửi mình mấy dòng nhật ký cuối (dòng `RAM` cuối cùng trước lúc bị tắt cho biết app đang dùng bao nhiêu MB).
+
+## F. Bản 0.12.0: gửi chỉ đường bền hơn khi chạy nền (Zalo, v.v.)
+
+Hiện tượng: chuyển sang app khác (Zalo...) một lúc thì bản đồ trên board giật, rồi mất đường nhánh, lâu nữa thì mất cả chỉ đường. Bản này giảm tải cho app lúc chạy nền để iOS ít bóp CPU/Bluetooth của app hơn:
+
+- Đường nhánh (OpenStreetMap): phần chọn lọc nặng chỉ làm vài giây một lần (khi xe đi thêm ~1/4 tầm nhìn, quay hơn 7 độ hoặc có dữ liệu OSM mới) ở luồng nền; mỗi khung gửi chỉ chiếu lại kết quả đã chọn sang vị trí/hướng hiện tại (vài trăm điểm), không còn quét lại cả nghìn đoạn đường 10 lần/giây.
+- Khi Bluetooth đang nghẽn, app bỏ luôn cả việc tính khung đó (trước đây vẫn tính rồi mới bỏ).
+- Lúc chạy nền, tần số gửi bản đồ hạ xuống tối đa 6 khung/giây (mở lại app thì trở về tần số trong Dev mode).
+- Tải đường nhánh OSM bền hơn: nhận được kết quả rỗng thì giữ dữ liệu cũ thay vì xóa; có "tác vụ nền" riêng để iOS không cắt giữa lúc đang tải.
+- Nhật ký chẩn đoán mới (Dev mode -> Xem nhật ký): mỗi 30 giây có dòng `NEN` ghi nhịp gửi có bị trễ không, GPS có bị cách quãng không, hàng đợi Bluetooth, máy có nóng / bật tiết kiệm pin không, RAM còn trống, số lần tải OSM thành công/thất bại. Dòng `BLE` ghi lúc kết nối/mất kết nối kèm đang chạy nền hay đang mở. Dòng `THOAT` (iOS gửi lại sau ~1 ngày) cho biết iOS đã tắt app vì lý do gì (hết RAM, quá CPU...).
+
+Nếu vẫn bị: dẫn đường, ra Zalo khoảng 5-10 phút cho tới khi board mất đường, mở lại app, vào Xem nhật ký, bấm sao chép rồi gửi mình toàn bộ (đặc biệt các dòng `NEN`, `BLE`, `DUONG`, `RAM`).

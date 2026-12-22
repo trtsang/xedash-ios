@@ -1,5 +1,51 @@
 import CoreLocation
 import Foundation
+import UIKit
+
+/// Ket qua chon loc duong nhanh / ho quanh mot "diem neo" (vi tri + huong + tam nhin luc chon).
+/// Toa do (met) nam trong he toa do xe LUC CHON; muon ve luc khac thi chieu sang vi tri/huong hien tai bang
+/// `SideRoadStore.project` (vai tram diem, rat re). Phan ton cong (quet hang nghin duong OSM) chi lam ~1 lan/giay.
+struct SideSelection {
+    let anchor: CLLocationCoordinate2D
+    let heading: Double
+    let range: Double
+    let generation: Int
+    let roads: [[(Double, Double)]]
+    let waters: [[(Double, Double)]]
+    let createdAt: Date
+}
+
+/// Phep bien doi tu he toa do xe luc neo (A) sang he toa do xe hien tai (C):
+/// x' = x cosD + y sinD + tx,  y' = -x sinD + y cosD + ty,  D = huongNeo - huongHienTai.
+/// (tx, ty) la vi tri diem neo nhin tu xe hien tai (met). Xe di thang them m met -> ty = -m.
+struct FrameDelta {
+    let tx: Double
+    let ty: Double
+    let cosD: Double
+    let sinD: Double
+    let deg: Double   // D, do, chuan hoa ve (-180, 180]
+
+    init(anchor a: CLLocationCoordinate2D, anchorHeading ha: Double, current c: CLLocationCoordinate2D, currentHeading hc: Double) {
+        let kx = cos(c.latitude * .pi / 180) * 111_320.0
+        let dE = (a.longitude - c.longitude) * kx
+        let dN = (a.latitude - c.latitude) * 110_540.0
+        let th = hc * .pi / 180
+        let cs = cos(th), sn = sin(th)
+        tx = dE * cs - dN * sn
+        ty = dE * sn + dN * cs
+        var d = (ha - hc).truncatingRemainder(dividingBy: 360)
+        if d > 180 { d -= 360 }
+        if d <= -180 { d += 360 }
+        deg = d
+        let r = d * .pi / 180
+        cosD = cos(r)
+        sinD = sin(r)
+    }
+
+    @inline(__always) func apply(_ p: (Double, Double)) -> (Double, Double) {
+        (p.0 * cosD + p.1 * sinD + tx, -p.0 * sinD + p.1 * cosD + ty)
+    }
+}
 
 /// Du lieu quanh xe tu OpenStreetMap (Overpass API): duong nhanh va ho / mat nuoc, luu tam trong bo nho.
 /// Co mang thi board ve them ngo re mo mo va ho nuoc; mat mang thi chi ve tuyen chinh.
@@ -34,6 +80,12 @@ final class SideRoadStore {
     private let radius = 650.0
     private(set) var lastError = ""
     private(set) var generation = 0   // tang moi lan tai thanh cong
+    // Thong ke de ghi nhat ky chan doan (tai OSM that bai bao nhieu lan, lan thanh cong gan nhat cach day bao lau)
+    private var okCount = 0
+    private var failCount = 0
+    private var lastOKAt = Date.distantPast
+    private var lastLoadMs = 0
+    private var bgId = UIBackgroundTaskIdentifier.invalid
 
     /// Du lieu dang dung (de Dev mode ve chong len ban do dien thoai doi chieu).
     func snapshot(limit: Int = 500) -> (roads: [[CLLocationCoordinate2D]], waters: [[CLLocationCoordinate2D]]) {
@@ -44,8 +96,31 @@ final class SideRoadStore {
     var count: Int { lock.lock(); defer { lock.unlock() }; return ways.count }
     var waterCount: Int { lock.lock(); defer { lock.unlock() }; return waters.count }
 
-    /// Goi thuong xuyen: tai lai khi xe di xa tam da tai > 150 m (de luon con it nhat ~500 m du lieu phia truoc)
-    /// hoac sau 5 phut. Khong chan. `force` bo qua dieu kien khoang cach (dung khi chon tuyen de tai truoc).
+    /// Mot dong thong ke cho nhat ky: so lan tai OSM thanh cong / that bai, lan thanh cong cuoi cach day bao lau.
+    func statLine() -> String {
+        lock.lock(); defer { lock.unlock() }
+        let ago = lastOKAt == .distantPast ? -1 : Int(Date().timeIntervalSince(lastOKAt))
+        return "OSM \(okCount) lần tải được, \(failCount) lần lỗi, lần cuối được cách \(ago) s (\(lastLoadMs) ms), \(ways.count) đường"
+    }
+
+    private func beginBG() {
+        lock.lock()
+        let need = bgId == .invalid
+        lock.unlock()
+        guard need else { return }
+        let id = UIApplication.shared.beginBackgroundTask(withName: "osm") { [weak self] in self?.endBG() }
+        lock.lock(); bgId = id; lock.unlock()
+    }
+
+    private func endBG() {
+        lock.lock()
+        let id = bgId
+        bgId = .invalid
+        lock.unlock()
+        if id != .invalid { UIApplication.shared.endBackgroundTask(id) }
+    }
+
+    /// Goi thuong xuyen: tai lai khi xe di xa tam da tai > 300 m hoac sau 5 phut. Khong chan.
     func ensureLoaded(near c: CLLocationCoordinate2D) {
         lock.lock()
         // Tai lai khi xe di xa tam > 300 m (ban kinh 650 m nen phia truoc luon con >= 350 m du lieu): it goi may chu hon, it bi gioi han toc do
@@ -55,6 +130,7 @@ final class SideRoadStore {
         if !skip { loading = true }
         lock.unlock()
         if skip { return }
+        beginBG()   // dang tai do thi xin iOS them thoi gian chay nen de khong bi cat giua chung
         let r = radius
         Task {
             let t0 = Date()
@@ -70,25 +146,43 @@ final class SideRoadStore {
                 AppLog.shared.add("DUONG", "Nạp từ bộ nhớ đệm: \(cached.roads.count) đường, \(cached.waters.count) vùng nước")
             }
             let res = await SideRoadStore.fetch(around: c, radius: r)
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
             self.lock.lock()
             self.loading = false
             if let w = res.roads {
-                self.ways = w
-                self.waters = res.waters
-                self.center = c
-                self.lastLoad = Date()
-                self.generation += 1
-                self.lastError = ""
-                self.failStreak = 0
-                if let raw = res.raw { SideRoadStore.saveCache(raw, center: c) }
-                AppLog.shared.add("DUONG", "Tải OSM \(res.server): \(w.count) đường, \(res.waters.count) vùng nước, \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+                // May chu tra ve RONG trong khi truoc do co du lieu o gan day: coi la loi may chu (qua tai...), giu du lieu cu.
+                let nearOld = self.center.map { Geo.distance($0, c) < 500 } ?? false
+                if w.isEmpty && res.waters.isEmpty && !self.ways.isEmpty && nearOld {
+                    self.failedAt = Date()
+                    self.failStreak += 1
+                    self.failCount += 1
+                    AppLog.shared.add("DUONG", "Overpass \(res.server) trả về rỗng trong khi đang có \(self.ways.count) đường gần đây: giữ dữ liệu cũ")
+                } else {
+                    self.ways = w
+                    self.waters = res.waters
+                    self.center = c
+                    self.lastLoad = Date()
+                    self.lastOKAt = Date()
+                    self.lastLoadMs = ms
+                    self.okCount += 1
+                    self.generation += 1
+                    self.lastError = ""
+                    self.failStreak = 0
+                    if let raw = res.raw { SideRoadStore.saveCache(raw, center: c) }
+                    let st = RunState.background ? "chạy nền" : "đang mở"
+                    AppLog.shared.add("DUONG", "Tải OSM \(res.server) (\(st)): \(w.count) đường, \(res.waters.count) vùng nước, \(ms) ms")
+                }
             } else {
                 self.failedAt = Date()
                 self.failStreak += 1
+                self.failCount += 1
                 // Con du lieu cu thi van dung, khong bao loi ra man hinh (chi ghi nhat ky)
                 self.lastError = (self.ways.isEmpty && self.waters.isEmpty) ? res.error : ""
+                let st = RunState.background ? "chạy nền" : "đang mở"
+                AppLog.shared.add("DUONG", "Tải OSM thất bại (\(st), \(ms) ms): \(res.error)")
             }
             self.lock.unlock()
+            self.endBG()
         }
     }
 
@@ -120,6 +214,7 @@ final class SideRoadStore {
     }
 
     /// Goi tat ca may chu Overpass DONG THOI, lay ket qua dau tien thanh cong (truoc day thu lan luot, moi cai toi 9 s).
+    /// Ket qua RONG khong duoc nhan ngay: cho may chu khac tra loi, chi khi khong ai co du lieu moi dung ket qua rong.
     private static func fetch(around c: CLLocationCoordinate2D, radius: Double) async -> FetchResult {
         let classes = "motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link"
         // Truy van theo khung toa do (bbox) nhanh hon va nhe hon "around": may chu it bi qua tai / het thoi gian
@@ -153,8 +248,16 @@ final class SideRoadStore {
                     }
                 }
             }
+            var emptyHost = ""
+            var emptyRaw: Data?
             for await (host, data, err) in group {
                 if let data = data, let parsed = parse(data) {
+                    if parsed.roads.isEmpty && parsed.waters.isEmpty {
+                        // Rong: co the may chu loi, cung co the khu vuc that su khong co duong. Doi may chu khac.
+                        emptyHost = host
+                        emptyRaw = data
+                        continue
+                    }
                     res.roads = parsed.roads
                     res.waters = parsed.waters
                     res.error = ""
@@ -170,6 +273,13 @@ final class SideRoadStore {
                     res.error = "\(host): \(err.isEmpty ? "loi khong ro" : err)"
                 }
                 AppLog.shared.add("LOI", "Overpass \(res.error)")
+            }
+            if res.roads == nil, let raw = emptyRaw, let parsed = parse(raw) {
+                res.roads = parsed.roads
+                res.waters = parsed.waters
+                res.error = ""
+                res.server = emptyHost
+                res.raw = raw
             }
         }
         return res
@@ -279,11 +389,17 @@ final class SideRoadStore {
         return rings
     }
 
-    // MARK: Goi 0x03 (duong nhanh) va 0x04 (ho nuoc)
+    // MARK: Chon loc (cham, ~1 lan/giay) va chieu (nhe, moi khung)
 
-    /// Cua so hien thi cua ban do tren board, theo don vi met trong he toa do xe (+y = phia truoc).
+    /// Cua so HIEN THI cua ban do tren board, theo don vi met trong he toa do xe (+y = phia truoc).
     private static func window(_ range: Double) -> (xmax: Double, ymin: Double, ymax: Double) {
         (range * 2.3, -range * 0.62, range * 1.2)
+    }
+
+    /// Cua so CHON LOC: rong hon cua so hien thi de dung tiep duoc khi xe di them vai chuc met hoac re nhe
+    /// (cua so hien thi chi du hon 0.05 x tam nhin phia truoc nen neu khong rong hon thi vua di vai met la thung o mep tren).
+    private static func selWindow(_ range: Double) -> (xmax: Double, ymin: Double, ymax: Double) {
+        (range * 2.5, -range * 0.9, range * 1.8)
     }
 
     private func toLocal(_ way: [CLLocationCoordinate2D], c: CLLocationCoordinate2D, cs: Double, sn: Double, kx: Double) -> [(Double, Double)] {
@@ -294,32 +410,30 @@ final class SideRoadStore {
         }
     }
 
-    /// Doi du lieu sang toa do met quanh xe, cat theo khung, rut gon, roi chia thanh cac goi
-    /// 0x03 (duong) va 0x04 (ho): [code, co (bit0 = dau, bit1 = cuoi), so doan, (so diem, (x,y int16) x N)...].
-    func packets(at c: CLLocationCoordinate2D, heading: Double, range: Double, maxWrite: Int) -> [Data] {
+    /// Chon duong / ho quan trong nhat quanh (c, heading) trong cua so rong. Ton cong (quet hang nghin duong): goi ~1 lan/giay,
+    /// chay o luong nen. Ket qua dung tiep duoc cho cac khung sau bang `project` (chi phi rat nho).
+    func select(at c: CLLocationCoordinate2D, heading: Double, range: Double) -> SideSelection {
         lock.lock()
         let ways = self.ways
         let waters = self.waters
+        let gen = self.generation
         lock.unlock()
         let th = heading * .pi / 180
         let cs = cos(th), sn = sin(th)
         let kx = cos(c.latitude * .pi / 180) * 111_320.0
-        let w = SideRoadStore.window(range)
-        let limit = max(60, min(maxWrite, 240))
-
-        var out: [Data] = []
-        out += SideRoadStore.chunk(code: 0x04, polys: waterPolys(waters, c: c, cs: cs, sn: sn, kx: kx, range: range, w: w), limit: limit)
-        out += SideRoadStore.chunk(code: 0x03, polys: roadPolys(ways, c: c, cs: cs, sn: sn, kx: kx, range: range, w: w), limit: limit)
-        return out
+        let w = SideRoadStore.selWindow(range)
+        let roads = selectRoads(ways, c: c, cs: cs, sn: sn, kx: kx, range: range, w: w)
+        let wat = selectWaters(waters, c: c, cs: cs, sn: sn, kx: kx, range: range, w: w)
+        return SideSelection(anchor: c, heading: heading, range: range, generation: gen, roads: roads, waters: wat, createdAt: Date())
     }
 
-    private func roadPolys(_ ways: [RoadWay], c: CLLocationCoordinate2D, cs: Double, sn: Double, kx: Double,
-                           range: Double, w: (xmax: Double, ymin: Double, ymax: Double)) -> [[(Int, Int)]] {
+    private func selectRoads(_ ways: [RoadWay], c: CLLocationCoordinate2D, cs: Double, sn: Double, kx: Double,
+                             range: Double, w: (xmax: Double, ymin: Double, ymax: Double)) -> [[(Double, Double)]] {
         guard !ways.isEmpty else { return [] }
         var runs: [([(Double, Double)], Double)] = []
-        // Cua so hien thi nam trong vong tron ban kinh ~2.6 x tam nhin quanh xe: duong nao co khung bao nam ngoai hinh vuong
-        // 2.75 x tam nhin thi chac chan khong co doan nao vao khung -> bo qua (truoc day xu ly het ~vai nghin duong moi 0.1 s)
-        let reach = range * 2.75
+        // Cua so chon loc nam trong vong tron ban kinh ~3.1 x tam nhin quanh xe: duong nao co khung bao nam ngoai hinh vuong
+        // 3.3 x tam nhin thi chac chan khong co doan nao vao khung -> bo qua
+        let reach = range * 3.3
         let dLat = reach / 110_540.0
         let dLon = reach / max(1.0, kx)
         for rw in ways {
@@ -347,38 +461,48 @@ final class SideRoadStore {
             flush()
         }
         // rut gon, bo doan qua ngan, uu tien doan gan phan giua man hinh
-        var items: [(pts: [(Int, Int)], score: Double)] = []
+        var items: [(pts: [(Double, Double)], score: Double)] = []
+        let cy = range * 0.5
+        let minLen = max(12.0, range * 0.12)
         for (r, weight) in runs {
             let idx = RoutePlan.simplify(r, forced: [], tol: 2.5)
-            let pts = idx.map { (Int(r[$0].0.rounded()), Int(r[$0].1.rounded())) }
+            if idx.count < 2 { continue }
+            var pts: [(Double, Double)] = []
+            pts.reserveCapacity(idx.count)
+            for k in idx { pts.append(r[k]) }
             var len = 0.0
             for k in 1..<r.count { len += hypot(r[k].0 - r[k - 1].0, r[k].1 - r[k - 1].1) }
-            if len < max(12, range * 0.12) || pts.count < 2 { continue }
-            let cy = range * 0.4
-            let dmin = r.map { hypot($0.0, $0.1 - cy) }.min() ?? 0
+            if len < minLen { continue }
+            var dmin = Double.greatestFiniteMagnitude
+            for p in r {
+                let d = hypot(p.0, p.1 - cy)
+                if d < dmin { dmin = d }
+            }
             items.append((pts, dmin / weight))   // duong lon duoc uu tien hon ngo nho
         }
         items.sort { $0.score < $1.score }
-        var chosen: [[(Int, Int)]] = []
+        var chosen: [[(Double, Double)]] = []
         var total = 0
         for it in items {
-            if chosen.count >= 32 { break }
+            if chosen.count >= 48 { break }
             var p = it.pts
             if p.count > 16 {   // doan dai: lay deu theo chi so, giu dau va cuoi
                 let step = Double(p.count - 1) / 15.0
-                p = (0..<16).map { it.pts[min(it.pts.count - 1, Int((Double($0) * step).rounded()))] }
+                var q: [(Double, Double)] = []
+                for k in 0..<16 { q.append(it.pts[min(it.pts.count - 1, Int((Double(k) * step).rounded()))]) }
+                p = q
             }
-            if total + p.count > 200 { continue }
+            if total + p.count > 320 { continue }
             chosen.append(p)
             total += p.count
         }
         return chosen
     }
 
-    private func waterPolys(_ waters: [[CLLocationCoordinate2D]], c: CLLocationCoordinate2D, cs: Double, sn: Double, kx: Double,
-                            range: Double, w: (xmax: Double, ymin: Double, ymax: Double)) -> [[(Int, Int)]] {
+    private func selectWaters(_ waters: [[CLLocationCoordinate2D]], c: CLLocationCoordinate2D, cs: Double, sn: Double, kx: Double,
+                              range: Double, w: (xmax: Double, ymin: Double, ymax: Double)) -> [[(Double, Double)]] {
         guard !waters.isEmpty else { return [] }
-        var items: [(pts: [(Int, Int)], area: Double)] = []
+        var items: [(pts: [(Double, Double)], area: Double)] = []
         for ring in waters {
             var local = toLocal(ring, c: c, cs: cs, sn: sn, kx: kx)
             if let f = local.first, let l = local.last, abs(f.0 - l.0) < 0.01, abs(f.1 - l.1) < 0.01 { local.removeLast() }
@@ -386,19 +510,20 @@ final class SideRoadStore {
             let clipped = SideRoadStore.clipPolygon(local, xmax: w.xmax, ymin: w.ymin, ymax: w.ymax)
             if clipped.count < 3 { continue }
             let idx = RoutePlan.simplify(clipped, forced: [], tol: max(2.5, range * 0.02))
-            let pts = idx.map { (Int(clipped[$0].0.rounded()), Int(clipped[$0].1.rounded())) }
-            if pts.count < 3 { continue }
+            if idx.count < 3 { continue }
+            var pts: [(Double, Double)] = []
+            for k in idx { pts.append(clipped[k]) }
             var a = 0.0
             for i in 0..<pts.count {
                 let p = pts[i], q = pts[(i + 1) % pts.count]
-                a += Double(p.0 * q.1 - q.0 * p.1)
+                a += p.0 * q.1 - q.0 * p.1
             }
             let area = abs(a) / 2
-            if area < max(80, range * range * 0.004) { continue }
+            if area < max(80.0, range * range * 0.004) { continue }
             items.append((pts, area))
         }
         items.sort { $0.area > $1.area }
-        var chosen: [[(Int, Int)]] = []
+        var chosen: [[(Double, Double)]] = []
         var total = 0
         for it in items {
             if chosen.count >= 8 { break }
@@ -407,6 +532,99 @@ final class SideRoadStore {
             total += it.pts.count
         }
         return chosen
+    }
+
+    /// Goi trong cho board xoa du lieu cu (chua co du lieu duong nhanh nao).
+    func emptyPackets(maxWrite: Int) -> [Data] {
+        let limit = max(60, min(maxWrite, 240))
+        return SideRoadStore.chunk(code: 0x04, polys: [], limit: limit) + SideRoadStore.chunk(code: 0x03, polys: [], limit: limit)
+    }
+
+    /// Chieu ket qua chon loc sang vi tri / huong / tam nhin HIEN TAI, cat theo khung hien thi roi chia thanh cac goi
+    /// 0x04 (ho) va 0x03 (duong): [code, co (bit0 = dau, bit1 = cuoi), so doan, (so diem, (x,y int16) x N)...].
+    /// Chi vai tram diem nen goi duoc moi khung ma khong ton CPU.
+    func project(_ s: SideSelection, at c: CLLocationCoordinate2D, heading: Double, range: Double, maxWrite: Int) -> [Data] {
+        let d = FrameDelta(anchor: s.anchor, anchorHeading: s.heading, current: c, currentHeading: heading)
+        let w = SideRoadStore.window(range)
+        let limit = max(60, min(maxWrite, 240))
+        let minLen = max(12.0, range * 0.12)
+
+        var roadsOut: [[(Int, Int)]] = []
+        var total = 0
+        for line in s.roads {
+            if roadsOut.count >= 32 { break }
+            if line.count < 2 { continue }
+            var pts: [(Double, Double)] = []
+            pts.reserveCapacity(line.count)
+            for p in line { pts.append(d.apply(p)) }
+            var runs: [[(Double, Double)]] = []
+            var cur: [(Double, Double)] = []
+            for i in 1..<pts.count {
+                if let (a, b) = SideRoadStore.clip(pts[i - 1], pts[i], xmax: w.xmax, ymin: w.ymin, ymax: w.ymax) {
+                    if let last = cur.last, abs(last.0 - a.0) < 0.01, abs(last.1 - a.1) < 0.01 {
+                        cur.append(b)
+                    } else {
+                        if cur.count >= 2 { runs.append(cur) }
+                        cur = [a, b]
+                    }
+                } else {
+                    if cur.count >= 2 { runs.append(cur) }
+                    cur = []
+                }
+            }
+            if cur.count >= 2 { runs.append(cur) }
+            for r in runs {
+                if roadsOut.count >= 32 { break }
+                var len = 0.0
+                for k in 1..<r.count { len += hypot(r[k].0 - r[k - 1].0, r[k].1 - r[k - 1].1) }
+                if len < minLen { continue }
+                var p = SideRoadStore.toInts(r)
+                if p.count < 2 { continue }
+                if p.count > 16 {
+                    let step = Double(p.count - 1) / 15.0
+                    var q: [(Int, Int)] = []
+                    for k in 0..<16 { q.append(p[min(p.count - 1, Int((Double(k) * step).rounded()))]) }
+                    p = q
+                }
+                if total + p.count > 200 { continue }
+                roadsOut.append(p)
+                total += p.count
+            }
+        }
+
+        var watersOut: [[(Int, Int)]] = []
+        var wtotal = 0
+        for ring in s.waters {
+            if watersOut.count >= 8 { break }
+            if ring.count < 3 { continue }
+            var pts: [(Double, Double)] = []
+            pts.reserveCapacity(ring.count)
+            for p in ring { pts.append(d.apply(p)) }
+            let clipped = SideRoadStore.clipPolygon(pts, xmax: w.xmax, ymin: w.ymin, ymax: w.ymax)
+            if clipped.count < 3 { continue }
+            let p = SideRoadStore.toInts(clipped)
+            if p.count < 3 { continue }
+            if wtotal + p.count > 160 { continue }
+            watersOut.append(p)
+            wtotal += p.count
+        }
+
+        var out: [Data] = []
+        out += SideRoadStore.chunk(code: 0x04, polys: watersOut, limit: limit)
+        out += SideRoadStore.chunk(code: 0x03, polys: roadsOut, limit: limit)
+        return out
+    }
+
+    /// Lam tron sang so nguyen (met), bo diem lien tiep trung nhau.
+    private static func toInts(_ pts: [(Double, Double)]) -> [(Int, Int)] {
+        var out: [(Int, Int)] = []
+        out.reserveCapacity(pts.count)
+        for p in pts {
+            let q = (safeInt(p.0.rounded()), safeInt(p.1.rounded()))
+            if let l = out.last, l.0 == q.0, l.1 == q.1 { continue }
+            out.append(q)
+        }
+        return out
     }
 
     /// Chia danh sach doan thanh cac goi <= limit byte. Luon tra ve it nhat 1 goi (rong) de board xoa du lieu cu.
@@ -478,20 +696,33 @@ final class SideRoadStore {
         return p
     }
 
-    /// Cat doan thang a-b theo hinh chu nhat (Liang-Barsky).
+    /// Cat doan thang a-b theo hinh chu nhat (Liang-Barsky). Khong cap phat bo nho (goi hang nghin lan moi lan chon loc).
     private static func clip(_ a: (Double, Double), _ b: (Double, Double), xmax: Double, ymin: Double, ymax: Double)
         -> ((Double, Double), (Double, Double))? {
         var t0 = 0.0, t1 = 1.0
         let dx = b.0 - a.0, dy = b.1 - a.1
-        let p = [-dx, dx, -dy, dy]
-        let q = [a.0 + xmax, xmax - a.0, a.1 - ymin, ymax - a.1]
+        let ps: (Double, Double, Double, Double) = (-dx, dx, -dy, dy)
+        let qs: (Double, Double, Double, Double) = (a.0 + xmax, xmax - a.0, a.1 - ymin, ymax - a.1)
         for i in 0..<4 {
-            if p[i] == 0 {
-                if q[i] < 0 { return nil }
+            let p: Double
+            let q: Double
+            switch i {
+            case 0: p = ps.0; q = qs.0
+            case 1: p = ps.1; q = qs.1
+            case 2: p = ps.2; q = qs.2
+            default: p = ps.3; q = qs.3
+            }
+            if p == 0 {
+                if q < 0 { return nil }
             } else {
-                let t = q[i] / p[i]
-                if p[i] < 0 { if t > t1 { return nil }; if t > t0 { t0 = t } }
-                else { if t < t0 { return nil }; if t < t1 { t1 = t } }
+                let t = q / p
+                if p < 0 {
+                    if t > t1 { return nil }
+                    if t > t0 { t0 = t }
+                } else {
+                    if t < t0 { return nil }
+                    if t < t1 { t1 = t }
+                }
             }
         }
         return ((a.0 + t0 * dx, a.1 + t0 * dy), (a.0 + t1 * dx, a.1 + t1 * dy))

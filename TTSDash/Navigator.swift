@@ -73,6 +73,26 @@ final class Navigator: ObservableObject {
     private var mapData: Data?
     private var sideData: [Data] = []
     private let sideStore = SideRoadStore()
+    // Duong nhanh: chon loc ton cong chi ~1 lan/giay (luong nen), moi khung chi chieu ket qua sang vi tri hien tai
+    private var selection: SideSelection?
+    private var selecting = false
+    private let selectQueue = DispatchQueue(label: "ttsdash.side.select", qos: .utility)
+    private var inBackground = false
+    /// Thong ke de ghi nhat ky chan doan moi 30 giay (xem heartbeat())
+    private struct Diag {
+        var ticks = 0
+        var tickGapMaxMs = 0
+        var lastTick = Date.distantPast
+        var framesSent = 0
+        var framesSkipped = 0
+        var gpsFixes = 0
+        var gpsGapMaxMs = 0
+        var selects = 0
+        var selectMsMax = 0
+    }
+    private var diag = Diag()
+    /// Thong ke them (Bluetooth...) do noi khac cung cap, ghi cung nhat ky.
+    var extraStats: () -> String = { "" }
     private var sendTimer: Timer?
     private var simTimer: Timer?
     private var simDist = 0.0
@@ -181,13 +201,11 @@ final class Navigator: ObservableObject {
         headingKnown = false
         mapData = nil
         sideData = []
+        selection = nil
+        diag = Diag()
         stopTimers()
-        let hz = max(4, min(20, DevSettings.shared.mapHz))
         lastNavSend = .distantPast
-        sendTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / hz, repeats: true) { [weak self] _ in
-            self?.tickSend()
-        }
-        RunLoop.main.add(sendTimer!, forMode: .common)
+        restartSendTimer()
         if simulate {
             simDist = 0
             simTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -223,12 +241,46 @@ final class Navigator: ObservableObject {
         simTimer?.invalidate(); simTimer = nil
     }
 
+    /// Tan so gui hieu dung: Dev mode chinh (mac dinh 10 lan/giay); o nen ha xuong toi da 6 (iOS cat bot CPU + Bluetooth cua app nen,
+    /// va nguoi dung chi nhin board).
+    private func effectiveHz() -> Double {
+        let hz = max(4, min(20, DevSettings.shared.mapHz))
+        return inBackground ? min(hz, 6) : hz
+    }
+
+    private func restartSendTimer() {
+        sendTimer?.invalidate()
+        let t = Timer.scheduledTimer(withTimeInterval: 1.0 / effectiveHz(), repeats: true) { [weak self] _ in
+            self?.tickSend()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        sendTimer = t
+    }
+
+    /// App xuong nen / len lai.
+    func setBackground(_ bg: Bool) {
+        guard inBackground != bg else { return }
+        inBackground = bg
+        if isNavigating {
+            restartSendTimer()
+            AppLog.shared.add("NEN", bg ? "Xuống nền: gửi \(String(format: "%.0f", effectiveHz())) khung/giây" : "Mở lại app: gửi \(String(format: "%.0f", effectiveHz())) khung/giây")
+        }
+    }
+
     // MARK: Vi tri
 
     func ingestReal(_ loc: CLLocation) {
         guard !(isNavigating && simulate) else { return }
+        let nowFix = Date()
+        if isNavigating {
+            diag.gpsFixes += 1
+            if lastRealAt != .distantPast {
+                let gap = Int(nowFix.timeIntervalSince(lastRealAt) * 1000)
+                if gap > diag.gpsGapMaxMs { diag.gpsGapMaxMs = gap }
+            }
+        }
         lastReal = loc
-        lastRealAt = Date()
+        lastRealAt = nowFix
         if !isNavigating { tryResume(at: loc) }
         if !isNavigating, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 100 {
             sideStore.ensureLoaded(near: loc.coordinate)   // tai truoc duong/ho quanh cho dang dung ngay khi mo app
@@ -393,9 +445,15 @@ final class Navigator: ObservableObject {
         mapData = md.points.count >= 2 ? md.encode() : nil
         if mapPointCount != md.points.count { mapPointCount = md.points.count }
 
-        // Duong nhanh (OpenStreetMap): tai nen, khong chan; co du lieu thi gui kem moi giay
+        // Duong nhanh (OpenStreetMap): tai nen, khong chan. Chon loc (ton cong) chi lam vai giay mot lan o luong nen,
+        // moi khung chi chieu ket qua da chon sang vi tri / huong hien tai (vai tram diem).
         sideStore.ensureLoaded(near: loc.coordinate)
-        sideData = sideStore.packets(at: loc.coordinate, heading: mapHeading, range: range, maxWrite: maxWriteProvider())
+        refreshSelection(at: loc.coordinate, heading: mapHeading, range: range)
+        if let sel = selection {
+            sideData = sideStore.project(sel, at: loc.coordinate, heading: mapHeading, range: range, maxWrite: maxWriteProvider())
+        } else {
+            sideData = sideStore.emptyPackets(maxWrite: maxWriteProvider())
+        }
         if sideRoadCount != sideStore.count { sideRoadCount = sideStore.count }
         if DevSettings.shared.showOSM && osmGen != sideStore.generation {
             osmGen = sideStore.generation
@@ -408,20 +466,77 @@ final class Navigator: ObservableObject {
 
     private let app40 = 40
 
+    /// Chon lai duong nhanh khi: du lieu OSM moi, doi muc phong, xe quay > 7 do, di them > 0.28 x tam nhin (cua so chon loc
+    /// chi du rong toi muc do), hoac da qua 10 giay. Chay o luong nen, khung trong luc cho van dung ket qua cu (da chieu dung vi tri).
+    private func refreshSelection(at c: CLLocationCoordinate2D, heading: Double, range: Double) {
+        if selecting { return }
+        var need = false
+        if let s = selection {
+            if s.generation != sideStore.generation { need = true }
+            let ratio = range / max(1, s.range)
+            if ratio > 1.25 || ratio < 0.8 { need = true }
+            let d = FrameDelta(anchor: s.anchor, anchorHeading: s.heading, current: c, currentHeading: heading)
+            if abs(d.deg) > 7 { need = true }
+            if -d.ty > 0.28 * s.range || d.ty > 0.2 * s.range || abs(d.tx) > 0.5 * s.range { need = true }
+            if Date().timeIntervalSince(s.createdAt) > 10 { need = true }
+        } else {
+            need = true
+        }
+        guard need else { return }
+        selecting = true
+        let store = sideStore
+        selectQueue.async { [weak self] in
+            let t0 = Date()
+            let s = store.select(at: c, heading: heading, range: range)
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.selection = s
+                self.selecting = false
+                self.diag.selects += 1
+                if ms > self.diag.selectMsMax { self.diag.selectMsMax = ms }
+            }
+        }
+    }
+
+    /// Moi 30 giay: ghi vao nhat ky tinh trang gui du lieu (nhip hen gio co bi tre, GPS co bi cach quang, Bluetooth co nghen,
+    /// may co nong / tiet kiem pin...) de lan sau biet chac vi sao chay nen bi roi du lieu.
+    private func heartbeat() {
+        let d = diag
+        diag = Diag()
+        diag.lastTick = d.lastTick
+        let a = "30 s qua: nhịp gửi \(d.ticks) lần (trễ tối đa \(d.tickGapMaxMs) ms), gửi \(d.framesSent) khung, bỏ \(d.framesSkipped) khung nghẽn"
+        let b = "GPS \(d.gpsFixes) lần (cách nhau tối đa \(d.gpsGapMaxMs) ms), chọn đường nhánh \(d.selects) lần (tối đa \(d.selectMsMax) ms)"
+        let c = "máy \(DeviceInfo.thermalText()), tiết kiệm pin \(DeviceInfo.lowPower() ? "BẬT" : "tắt"), RAM trống \(MemInfo.headroomMB()) MB"
+        AppLog.shared.add("NEN", a + ", " + b + ", " + c)
+        AppLog.shared.add("NEN", sideStore.statLine())
+        let extra = extraStats()
+        if !extra.isEmpty { AppLog.shared.add("NEN", extra) }
+    }
+
     // MARK: Gui
 
     private func tickSend() {
         guard isNavigating else { return }
-        if !simulate { predictFromLastFix() }
+        let now = Date()
+        if diag.lastTick != .distantPast {
+            let gap = Int(now.timeIntervalSince(diag.lastTick) * 1000)
+            if gap > diag.tickGapMaxMs { diag.tickGapMaxMs = gap }
+        }
+        diag.lastTick = now
+        diag.ticks += 1
+        // Nghen thi bo CA khung ban do + duong nhanh (khung sau se moi hon) va khong ton cong tinh truoc cho khung bi bo
+        let busy = isBusy()
+        if !simulate && !busy { predictFromLastFix() }
         sendCounter += 1
         // Goi chi duong 0x01 moi 0.5 s; ban do + duong nhanh + ho nuoc moi khung (mapHz lan/giay)
-        let now = Date()
         if now.timeIntervalSince(lastAlive) >= 30 {
             lastAlive = now
             TripStore.touch()
             if now.timeIntervalSince(navStartedAt) > 120 { TripStore.resumes = 0 }   // chay on dinh: khong tinh la vong lap sap
             let st = UIApplication.shared.applicationState == .active ? "đang mở" : "chạy nền"
             AppLog.shared.add("RAM", "\(MemInfo.footprintMB()) MB, app \(st), đã dẫn \(safeInt(now.timeIntervalSince(navStartedAt) / 60)) phút")
+            heartbeat()
         }
         if now.timeIntervalSince(lastNavSend) >= 0.5, let pk = livePacket {
             lastNavSend = now
@@ -433,10 +548,15 @@ final class Navigator: ObservableObject {
                 AppLog.shared.add("NAV", "gửi #\(privateSent): \(pk.turn.label) \(pk.distanceToTurn) m, tốc độ \(safeInt(currentSpeedKmh)) km/h, bản đồ \(mapPointCount) điểm, phạm vi \(lastRangeSent) m, \(sideData.count) gói đường/hồ, bỏ \(skipped) khung nghẽn")
             }
         }
+        if busy {
+            skipped += 1
+            diag.framesSkipped += 1
+            return
+        }
         if let m = mapData {
-            if isBusy() { skipped += 1; return }   // thich ung: nghen thi bo khung, khung sau moi hon
             onSend?(m)
             for d in sideData { onSend?(d) }
+            diag.framesSent += 1
         }
     }
 }

@@ -18,6 +18,7 @@ final class AppCore {
         guard !wired else { return }
         wired = true
         let background = UIApplication.shared.applicationState == .background
+        RunState.background = background
         CrashReporter.shared.start()
         AppLog.shared.add("APP", "\(background ? "Mở lại ở chế độ nền" : "Mở app"), phiên bản \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"), RAM \(MemInfo.footprintMB()) MB")
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
@@ -36,6 +37,8 @@ final class AppCore {
             if wifi.isReady { wifi.send(d) } else { ble.sendNav(d) }
         }
         nav.isBusy = { !wifi.isReady && ble.hasBacklog }
+        nav.extraStats = { ble.takeStats() }
+        nav.setBackground(background)
         // Anh bia nhac: board bao ten bai, app tim anh tren internet roi gui xuong board
         let art = ArtworkFetcher.shared
         art.ble = ble
@@ -104,6 +107,9 @@ struct TTSDashApp: App {
     private func phaseChanged(_ p: ScenePhase) {
         AppLog.shared.markCleanExit(p != .active)
         AppLog.shared.add("APP", "trạng thái app: \(p), RAM \(MemInfo.footprintMB()) MB")
+        if p == .background { RunState.background = true }
+        if p == .active { RunState.background = false }
+        nav.setBackground(RunState.background)
         switch p {
         case .background:
             AppLog.shared.trimMemory()
