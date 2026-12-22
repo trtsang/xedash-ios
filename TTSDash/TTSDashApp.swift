@@ -1,12 +1,66 @@
 import CoreBluetooth
 import SwiftUI
+import UIKit
+
+/// Cac bo phan chinh (Bluetooth, Wi-Fi thu nghiem, bo nao dan duong, GPS) duoc tao va noi voi nhau NGAY khi tien trinh
+/// khoi dong, khong phu thuoc man hinh: neu iOS tat app giua chuyen di roi mo lai o che do nen (su kien vi tri),
+/// dan duong va gui chi dan toi board van tiep tuc ma khong can giao dien.
+final class AppCore {
+    static let shared = AppCore()
+    let ble = BLEManager()
+    let wifi = WifiLink()
+    let nav = Navigator()
+    let loc = LocationService()
+    private var wired = false
+
+    /// Noi cac thanh phan voi nhau (chi chay mot lan).
+    func wire() {
+        guard !wired else { return }
+        wired = true
+        let background = UIApplication.shared.applicationState == .background
+        CrashReporter.shared.start()
+        AppLog.shared.add("APP", "\(background ? "Mở lại ở chế độ nền" : "Mở app"), phiên bản \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"), RAM \(MemInfo.footprintMB()) MB")
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+            AppLog.shared.add("RAM", "iOS CẢNH BÁO THIẾU BỘ NHỚ, app đang dùng \(MemInfo.footprintMB()) MB")
+            URLCache.shared.removeAllCachedResponses()
+            AppLog.shared.trimMemory()
+        }
+        if CBManager.authorization == .allowedAlways { ble.activate() }
+        let nav = self.nav, ble = self.ble, wifi = self.wifi, loc = self.loc
+        loc.onLocation = { nav.ingestReal($0) }
+        nav.onStopped = {
+            // Ket thuc chuyen di luc dang o nen: dung nhan GPS lien tuc (van giu su kien doi vi tri lon neu duoc cap "Luon luon")
+            if UIApplication.shared.applicationState == .background { loc.stop() }
+        }
+        nav.onSend = { d in
+            if wifi.isReady { wifi.send(d) } else { ble.sendNav(d) }
+        }
+        nav.isBusy = { !wifi.isReady && ble.hasBacklog }
+        nav.maxWriteProvider = { wifi.isReady ? 240 : ble.maxWrite }
+        if background && TripStore.load() == nil {
+            loc.startPassive()   // mo nen ma khong co chuyen di: khong bat GPS lien tuc
+        } else {
+            loc.start()
+        }
+    }
+}
+
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        AppCore.shared.wire()
+        if application.applicationState == .background { AppLog.shared.markCleanExit(true) }
+        return true
+    }
+}
 
 @main
 struct TTSDashApp: App {
-    @StateObject private var ble = BLEManager()
-    @StateObject private var wifi = WifiLink()
-    @StateObject private var nav = Navigator()
-    @StateObject private var loc = LocationService()
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @StateObject private var ble = AppCore.shared.ble
+    @StateObject private var wifi = AppCore.shared.wifi
+    @StateObject private var nav = AppCore.shared.nav
+    @StateObject private var loc = AppCore.shared.loc
     @AppStorage("appTheme") private var appTheme = 0
     @AppStorage("appLang") private var appLang = "vi"
     @Environment(\.scenePhase) private var scenePhase
@@ -28,8 +82,8 @@ struct TTSDashApp: App {
                 .environmentObject(loc)
                 .preferredColorScheme(scheme)
                 .environment(\.locale, Locale(identifier: appLang))
-                .onAppear { wire() }
-                .onChange(of: scenePhase) { _, p in AppLog.shared.markCleanExit(p != .active) }
+                .onAppear { AppCore.shared.wire() }
+                .onChange(of: scenePhase) { _, p in phaseChanged(p) }
                 .onChange(of: ble.link) { _, new in AppLog.shared.add("BLE", "trạng thái: \(new)") }
                 .onChange(of: ble.info) { _, new in if !new.isEmpty { AppLog.shared.add("BLE", new) } }
                 .onChange(of: wifi.status) { _, new in if !new.isEmpty { AppLog.shared.add("WIFI", new) } }
@@ -40,17 +94,19 @@ struct TTSDashApp: App {
         }
     }
 
-    /// Noi cac thanh phan voi nhau mot lan khi app mo.
-    private func wire() {
-        CrashReporter.shared.start()
-        AppLog.shared.add("APP", "Mở app, phiên bản \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?")")
-        if CBManager.authorization == .allowedAlways { ble.activate() }
-        loc.onLocation = { nav.ingestReal($0) }
-        nav.onSend = { d in
-            if wifi.isReady { wifi.send(d) } else { ble.sendNav(d) }
+    /// Doi trang thai app: xuong nen thi giai phong bo nho (iOS giet app an nhieu RAM truoc), khong dan duong thi tat GPS.
+    private func phaseChanged(_ p: ScenePhase) {
+        AppLog.shared.markCleanExit(p != .active)
+        AppLog.shared.add("APP", "trạng thái app: \(p), RAM \(MemInfo.footprintMB()) MB")
+        switch p {
+        case .background:
+            AppLog.shared.trimMemory()
+            URLCache.shared.removeAllCachedResponses()
+            if !nav.isNavigating { loc.stop() }
+        case .active:
+            loc.start()
+        default:
+            break
         }
-        nav.isBusy = { !wifi.isReady && ble.hasBacklog }
-        nav.maxWriteProvider = { wifi.isReady ? 240 : ble.maxWrite }
-        loc.start()
     }
 }

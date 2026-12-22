@@ -3,6 +3,34 @@ import Foundation
 import UIKit
 import MapKit
 
+/// Chuyen di dang dan duong, luu ra may de neu iOS tat app giua chuyen (het RAM...) thi lan mo sau dan duong tiep.
+enum TripStore {
+    struct Trip { let name: String; let lat: Double; let lon: Double; let at: Double }
+    private static var d: UserDefaults { UserDefaults.standard }
+
+    static func save(name: String, coord: CLLocationCoordinate2D) {
+        d.set(name, forKey: "trip.name")
+        d.set(coord.latitude, forKey: "trip.lat")
+        d.set(coord.longitude, forKey: "trip.lon")
+        d.set(Date().timeIntervalSince1970, forKey: "trip.at")
+        d.set(true, forKey: "trip.active")
+    }
+    /// Danh dau "app van song luc nay" (de biet chuyen di con moi hay da cu).
+    static func touch() { if d.bool(forKey: "trip.active") { d.set(Date().timeIntervalSince1970, forKey: "trip.at") } }
+    static func clear() { d.set(false, forKey: "trip.active"); d.set(0, forKey: "trip.resumes") }
+    /// So lan khoi phuc lien tiep ma chua chay on dinh duoc 2 phut (chan vong lap sap -> mo lai -> sap).
+    static var resumes: Int {
+        get { d.integer(forKey: "trip.resumes") }
+        set { d.set(newValue, forKey: "trip.resumes") }
+    }
+    static func load() -> Trip? {
+        guard d.bool(forKey: "trip.active") else { return nil }
+        let lat = d.double(forKey: "trip.lat"), lon = d.double(forKey: "trip.lon")
+        guard lat.isFinite, lon.isFinite, abs(lat) <= 90, abs(lon) <= 180, !(lat == 0 && lon == 0) else { return nil }
+        return Trip(name: d.string(forKey: "trip.name") ?? "", lat: lat, lon: lon, at: d.double(forKey: "trip.at"))
+    }
+}
+
 /// Bo nao dan duong: giu tuyen, theo doi vi tri, tinh goi du lieu, gui moi giay, mo phong.
 final class Navigator: ObservableObject {
     @Published var destination: MKMapItem?
@@ -26,6 +54,8 @@ final class Navigator: ObservableObject {
 
     /// Noi nhan goi du lieu (Phan 2 se noi vao Bluetooth).
     var onSend: ((Data) -> Void)?
+    /// Goi khi dan duong ket thuc (de tat GPS neu luc do app dang chay nen, khong ton pin vo ich).
+    var onStopped: (() -> Void)?
     /// Duong truyen dang nghen (con goi cho gui): bo qua khung ban do nay, khung sau se moi hon.
     var isBusy: () -> Bool = { false }
     private var lastNavSend = Date.distantPast
@@ -53,6 +83,22 @@ final class Navigator: ObservableObject {
     private var lastRealAt = Date.distantPast
     private var lastFollow = Date.distantPast
     private var lastRangeSent = 0
+    // Gia tri "song" cap nhat 10 lan/giay; chi dua len giao dien (@Published) 2 lan/giay de SwiftUI khong phai ve lai
+    // ca ban do 10 lan/giay (truoc day: giat, nong may, an RAM).
+    private var liveCoord: CLLocationCoordinate2D?
+    private var liveHeading = 0.0
+    private var liveSpeed = 0.0
+    private var livePacket: NavPacket?
+    private var lastUIPublish = Date.distantPast
+    private var lastFollowCoord: CLLocationCoordinate2D?
+    private var lastFollowHeading = 0.0
+    private var privateSent = 0
+    private var lastAlive = Date.distantPast
+    private var navStartedAt = Date.distantPast
+    private var resumeDone = false
+    private var arrivedHandled = false
+    private var resumeAttempts = 0
+    private var lastResumeAt = Date.distantPast
 
     // MARK: Tinh tuyen
 
@@ -121,7 +167,14 @@ final class Navigator: ObservableObject {
         isNavigating = true
         UIApplication.shared.isIdleTimerDisabled = DevSettings.shared.keepAwake
         sendCounter = 0
+        privateSent = 0
+        sentCount = 0
         AppLog.shared.add("NAV", simulate ? "Bắt đầu dẫn đường (mô phỏng \(Int(DevSettings.shared.simSpeedKmh)) km/h)" : "Bắt đầu dẫn đường")
+        navStartedAt = Date()
+        lastAlive = Date()
+        lastFollowCoord = nil
+        arrivedHandled = false
+        if !simulate, let d = destination { TripStore.save(name: d.name ?? "", coord: d.placemark.coordinate) }
         offRoute = false
         offRouteSince = nil
         hint = 0
@@ -148,11 +201,14 @@ final class Navigator: ObservableObject {
         isNavigating = false
         UIApplication.shared.isIdleTimerDisabled = false
         stopTimers()
+        TripStore.clear()
+        livePacket = nil
         packet = nil
         offRoute = false
         let clear = NavPacket.clearPacket()
         lastSent = clear
         onSend?(clear)
+        onStopped?()
     }
 
     func clearRoute() {
@@ -173,6 +229,7 @@ final class Navigator: ObservableObject {
         guard !(isNavigating && simulate) else { return }
         lastReal = loc
         lastRealAt = Date()
+        if !isNavigating { tryResume(at: loc) }
         if !isNavigating, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 100 {
             sideStore.ensureLoaded(near: loc.coordinate)   // tai truoc duong/ho quanh cho dang dung ngay khi mo app
         }
@@ -208,20 +265,25 @@ final class Navigator: ObservableObject {
 
     private func ingest(_ loc: CLLocation) {
         lastLocation = loc
-        currentCoord = loc.coordinate
-        currentSpeedKmh = max(0, loc.speed) * 3.6
-        if loc.course >= 0 { currentHeading = loc.course }
-        if Date().timeIntervalSince(lastFollow) > 0.5 { lastFollow = Date(); followTick += 1 }
         guard isNavigating, let plan = plan else { return }
+        liveCoord = loc.coordinate
+        liveSpeed = max(0, loc.speed) * 3.6
+        if loc.course >= 0 { liveHeading = loc.course }
 
         let p = plan.progress(of: loc.coordinate, hint: hint)
         hint = p.segment
-        packet = plan.packet(along: p.along)
+        livePacket = plan.packet(along: p.along)
+        if !arrivedHandled, !simulate, livePacket?.turn == .arrive {
+            arrivedHandled = true
+            TripStore.clear()   // da toi noi: lan mo sau dung tu dan tiep toi dich cu
+            AppLog.shared.add("NAV", "Đã tới nơi, xóa chuyến đi đã lưu")
+        }
         updateMap(plan: plan, loc: loc, progress: p)
+        publishUI()
 
         // Lech tuyen > 60 m lien tuc > 4 s thi tinh lai (khong ap dung khi mo phong).
         if p.offset > 60 && !simulate {
-            offRoute = true
+            if !offRoute { offRoute = true }
             if offRouteSince == nil { offRouteSince = Date() }
             if let since = offRouteSince, Date().timeIntervalSince(since) > 4,
                !rerouting, Date().timeIntervalSince(lastRerouteAt) > 10 {
@@ -237,8 +299,70 @@ final class Navigator: ObservableObject {
                 }
             }
         } else {
-            offRoute = false
+            if offRoute { offRoute = false }
             offRouteSince = nil
+        }
+    }
+
+    /// Dua gia tri song len giao dien, toi da 2 lan/giay va chi khi that su doi (moi lan gan @Published deu lam SwiftUI ve lai).
+    private func publishUI() {
+        let now = Date()
+        guard now.timeIntervalSince(lastUIPublish) >= 0.5 else { return }
+        lastUIPublish = now
+        if let c = liveCoord, currentCoord?.latitude != c.latitude || currentCoord?.longitude != c.longitude { currentCoord = c }
+        let kmh = (liveSpeed * 10).rounded() / 10
+        if currentSpeedKmh != kmh { currentSpeedKmh = kmh }
+        if currentHeading != liveHeading { currentHeading = liveHeading }
+        if packet != livePacket { packet = livePacket }
+        // Camera ban do: toi da 1 lan/giay, va chi khi xe da di > 4 m hoac quay > 6 do (dung yen thi ban do khong phai ve lai)
+        if let c = liveCoord, now.timeIntervalSince(lastFollow) >= 1.0 {
+            let moved = lastFollowCoord.map { Geo.distance($0, c) } ?? Double.infinity
+            let turned = abs(Geo.angleDelta(from: lastFollowHeading, to: liveHeading))
+            if moved > 4 || turned > 6 {
+                lastFollow = now
+                lastFollowCoord = c
+                lastFollowHeading = liveHeading
+                followTick += 1
+            }
+        }
+    }
+
+    // MARK: Khoi phuc chuyen di sau khi iOS tat app
+
+    /// App bi iOS tat giua chuyen (het RAM...) roi duoc mo lai: tinh lai tuyen toi dich da luu va dan duong tiep.
+    private func tryResume(at loc: CLLocation) {
+        guard !resumeDone, !isNavigating, !rerouting, plan == nil, destination == nil else { return }
+        guard let trip = TripStore.load() else { resumeDone = true; return }
+        guard loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 200,
+              resumeAttempts < 8, Date().timeIntervalSince(lastResumeAt) > 15 else { return }
+        let dest = CLLocationCoordinate2D(latitude: trip.lat, longitude: trip.lon)
+        let age = Date().timeIntervalSince1970 - trip.at
+        if age < 0 || age > 2 * 3600 || Geo.distance(loc.coordinate, dest) < 150 || TripStore.resumes >= 3 {
+            AppLog.shared.add("NAV", "Bỏ chuyến đi đã lưu (quá cũ / đã tới nơi / mở lại nhiều lần mà vẫn lỗi)")
+            TripStore.clear()
+            resumeDone = true
+            return
+        }
+        resumeAttempts += 1
+        lastResumeAt = Date()
+        AppLog.shared.add("NAV", "Khôi phục chuyến đi tới \"\(trip.name)\" (app bị tắt giữa chuyến \(safeInt(age)) giây trước)")
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: dest))
+        item.name = trip.name
+        destination = item
+        let from = loc.coordinate
+        Task { @MainActor in
+            await self.computeRoute(from: from)
+            guard self.destination === item else { return }   // nguoi dung da tu chon dich khac
+            if self.isNavigating { self.resumeDone = true; return }
+            if self.plan != nil {
+                self.resumeDone = true
+                TripStore.resumes += 1
+                self.simulate = false
+                self.start()
+                self.message = L("Đã khôi phục chuyến đi, đang dẫn đường tiếp.")
+            } else {
+                self.destination = nil   // chua tinh duoc (mat mang?): thu lai o lan GPS sau
+            }
         }
     }
 
@@ -252,7 +376,7 @@ final class Navigator: ObservableObject {
         let kmh = max(0, loc.speed) * 3.6
         let base: Double = kmh < 15 ? 45 : (kmh < 30 ? 65 : (kmh < 50 ? 100 : 160))
         var range = base
-        let dTurn = Double(packet?.distanceToTurn ?? 0)
+        let dTurn = Double(livePacket?.distanceToTurn ?? 0)
         // Phong to tu dong: cho re o xa thi giu muc zoom co ban; gan toi thi thu xa dan de thay cho re, toi da 2.2 lan
         if dTurn > range && dTurn < base * 1.8 { range = min(dTurn * 1.15, base * 1.8) }
         let budget = min(app40, max(4, (maxWriteProvider() - 6) / 4))
@@ -261,7 +385,7 @@ final class Navigator: ObservableObject {
         md.heading = safeInt(mapHeading.rounded())
         md.speedKmh = loc.speed >= 0 ? safeInt(kmh.rounded()) : 0xFFFF  // toc do am = GPS chua biet
         lastRangeSent = safeInt(range)
-        if let eta = packet?.etaMinutes {
+        if let eta = livePacket?.etaMinutes {
             let arr = Date().addingTimeInterval(Double(eta) * 60)
             let c = Calendar.current.dateComponents([.hour, .minute], from: arr)
             md.arrivalMinutes = (c.hour ?? 0) * 60 + (c.minute ?? 0)
@@ -292,14 +416,21 @@ final class Navigator: ObservableObject {
         sendCounter += 1
         // Goi chi duong 0x01 moi 0.5 s; ban do + duong nhanh + ho nuoc moi khung (mapHz lan/giay)
         let now = Date()
-        if now.timeIntervalSince(lastNavSend) >= 0.5, let pk = packet {
+        if now.timeIntervalSince(lastAlive) >= 30 {
+            lastAlive = now
+            TripStore.touch()
+            if now.timeIntervalSince(navStartedAt) > 120 { TripStore.resumes = 0 }   // chay on dinh: khong tinh la vong lap sap
+            let st = UIApplication.shared.applicationState == .active ? "đang mở" : "chạy nền"
+            AppLog.shared.add("RAM", "\(MemInfo.footprintMB()) MB, app \(st), đã dẫn \(safeInt(now.timeIntervalSince(navStartedAt) / 60)) phút")
+        }
+        if now.timeIntervalSince(lastNavSend) >= 0.5, let pk = livePacket {
             lastNavSend = now
             let d = pk.encode()
-            lastSent = d
-            sentCount += 1
+            privateSent += 1
+            if DevSettings.shared.unlocked { lastSent = d; sentCount = privateSent }
             onSend?(d)
-            if sentCount % 10 == 1 {
-                AppLog.shared.add("NAV", "gửi #\(sentCount): \(pk.turn.label) \(pk.distanceToTurn) m, tốc độ \(safeInt(currentSpeedKmh)) km/h, bản đồ \(mapPointCount) điểm, phạm vi \(lastRangeSent) m, \(sideData.count) gói đường/hồ, bỏ \(skipped) khung nghẽn")
+            if privateSent % 10 == 1 {
+                AppLog.shared.add("NAV", "gửi #\(privateSent): \(pk.turn.label) \(pk.distanceToTurn) m, tốc độ \(safeInt(currentSpeedKmh)) km/h, bản đồ \(mapPointCount) điểm, phạm vi \(lastRangeSent) m, \(sideData.count) gói đường/hồ, bỏ \(skipped) khung nghẽn")
             }
         }
         if let m = mapData {

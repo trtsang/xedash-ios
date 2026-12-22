@@ -59,3 +59,16 @@ TTSDash/TTSDashApp.swift          điểm vào app
 TTSDash/ContentView.swift        màn hình "Hello"
 .github/workflows/build-ipa.yml build trên máy Mac của GitHub, ra TTSDash.ipa
 ```
+
+## E. Bản 0.10.0: bớt ăn RAM, chạy nền ổn hơn
+
+Trước đây bản đồ 3D nghiêng 50 độ + vẽ lại giao diện ~10 lần/giây làm iPhone nóng, giật, và iOS giết app khi bạn ra ngoài dùng app khác (app ăn nhiều RAM nhất nên bị tắt đầu tiên). Bản này:
+
+- Bản đồ phẳng, bỏ hiệu ứng làm mờ trên bản đồ, camera chỉ cập nhật tối đa 1 lần/giây và chỉ khi xe thật sự di chuyển.
+- Giao diện chỉ cập nhật 2 lần/giây (việc tính và gửi cho board vẫn chạy đúng tần số cài trong Dev mode).
+- Ra ngoài app: tự gỡ bản đồ khỏi bộ nhớ, giảm nhật ký giữ trong RAM. Dẫn đường và gửi chỉ đường cho board vẫn chạy ngầm. Không dẫn đường thì tắt GPS khi ra ngoài.
+- Lưu chuyến đi đang dẫn. Nếu iOS vẫn lỡ tắt app, lần mở sau (hoặc iOS tự mở lại khi xe di chuyển, nếu quyền vị trí là "Luôn luôn") app tự tính lại đường tới đích và dẫn tiếp. Chuyến đi cũ quá 2 giờ, đã tới nơi, hoặc đã khôi phục 3 lần liền mà vẫn lỗi thì bỏ.
+
+Nên cài đặt trên iPhone: **Cài đặt → TTS Dash → Vị trí = "Luôn luôn"**, bật **Vị trí chính xác**, bật **Làm mới ứng dụng trong nền**. Tắt **Chế độ nguồn điện thấp** khi đi đường dài.
+
+Xem app ăn bao nhiêu RAM: bật Dev mode, vào **Xem nhật ký**, tìm các dòng có nhãn `RAM` (mỗi 30 giây khi đang dẫn đường, ghi rõ app đang mở hay chạy nền) và `APP`. Màn hình Dev mode có thêm dòng "RAM app đang dùng", "Chạy nền / quyền vị trí" và "Chuyến đi đã lưu". Nếu app vẫn bị tắt, gửi mình mấy dòng nhật ký cuối (dòng `RAM` cuối cùng trước lúc bị tắt cho biết app đang dùng bao nhiêu MB).

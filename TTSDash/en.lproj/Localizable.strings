@@ -112,3 +112,4 @@
 "chưa kết nối board (chỉ xem thử)" = "board not connected (preview only)";
 " (lỗi tải: %@)" = " (load error: %@)";
 "Tốc độ %lld km/h • %@ • bản đồ %lld điểm • đường nhánh %lld" = "Speed %lld km/h • %@ • map %lld points • side roads %lld";
+"Đã khôi phục chuyến đi, đang dẫn đường tiếp." = "Trip restored, navigation resumed.";

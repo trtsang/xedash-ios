@@ -5,7 +5,25 @@ import Foundation
 /// Co mang thi board ve them ngo re mo mo va ho nuoc; mat mang thi chi ve tuyen chinh.
 final class SideRoadStore {
     private let lock = NSLock()
-    struct RoadWay { let pts: [CLLocationCoordinate2D]; let weight: Double }
+    struct RoadWay {
+        let pts: [CLLocationCoordinate2D]
+        let weight: Double
+        // Khung bao (do): de bo qua nhanh cac duong o xa xe, khong phai doi toa do + cat tung doan 10 lan/giay
+        let minLat: Double, maxLat: Double, minLon: Double, maxLon: Double
+
+        init(pts: [CLLocationCoordinate2D], weight: Double) {
+            self.pts = pts
+            self.weight = weight
+            var a = 90.0, b = -90.0, c = 180.0, d = -180.0
+            for p in pts {
+                if p.latitude < a { a = p.latitude }
+                if p.latitude > b { b = p.latitude }
+                if p.longitude < c { c = p.longitude }
+                if p.longitude > d { d = p.longitude }
+            }
+            minLat = a; maxLat = b; minLon = c; maxLon = d
+        }
+    }
     private var ways: [RoadWay] = []
     private var waters: [[CLLocationCoordinate2D]] = []
     private var center: CLLocationCoordinate2D?
@@ -299,7 +317,14 @@ final class SideRoadStore {
                            range: Double, w: (xmax: Double, ymin: Double, ymax: Double)) -> [[(Int, Int)]] {
         guard !ways.isEmpty else { return [] }
         var runs: [([(Double, Double)], Double)] = []
+        // Cua so hien thi nam trong vong tron ban kinh ~2.6 x tam nhin quanh xe: duong nao co khung bao nam ngoai hinh vuong
+        // 2.75 x tam nhin thi chac chan khong co doan nao vao khung -> bo qua (truoc day xu ly het ~vai nghin duong moi 0.1 s)
+        let reach = range * 2.75
+        let dLat = reach / 110_540.0
+        let dLon = reach / max(1.0, kx)
         for rw in ways {
+            if rw.maxLat < c.latitude - dLat || rw.minLat > c.latitude + dLat ||
+                rw.maxLon < c.longitude - dLon || rw.minLon > c.longitude + dLon { continue }
             let local = toLocal(rw.pts, c: c, cs: cs, sn: sn, kx: kx)
             let weight = rw.weight
             var cur: [(Double, Double)] = []

@@ -1,3 +1,4 @@
+import CoreLocation
 import SwiftUI
 
 /// Dev mode: dung thu khong can board, thu nghiem qua Wi-Fi (ban PC), xem nhat ky, chinh toc do mo phong.
@@ -5,6 +6,7 @@ struct DevView: View {
     @EnvironmentObject var ble: BLEManager
     @EnvironmentObject var wifi: WifiLink
     @EnvironmentObject var nav: Navigator
+    @EnvironmentObject var loc: LocationService
     @ObservedObject private var dev = DevSettings.shared
     @ObservedObject private var log = AppLog.shared
 
@@ -101,6 +103,9 @@ struct DevView: View {
                 row("Gói đã gửi", "\(nav.sentCount)")
                 row("Đường nhánh OSM", "\(nav.sideRoadCount)" + (nav.sideStatus.isEmpty ? "" : " – lỗi: \(nav.sideStatus)"))
                 row("Điểm bản đồ", "\(nav.mapPointCount)")
+                row("RAM app đang dùng", "\(MemInfo.footprintMB()) MB")
+                row("Chạy nền / quyền vị trí", bgText)
+                row("Chuyến đi đã lưu", TripStore.load() != nil ? "có (tự khôi phục nếu app bị tắt)" : "không")
                 if let d = nav.lastSent {
                     Text(d.hexString).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
                 }
@@ -135,6 +140,18 @@ struct DevView: View {
         }
         .navigationTitle("Dev mode")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var bgText: String {
+        let modes = (Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String]) ?? []
+        let perm: String
+        switch loc.status {
+        case .authorizedAlways: perm = "Luôn cho phép"
+        case .authorizedWhenInUse: perm = "Khi dùng app"
+        case .notDetermined: perm = "chưa hỏi"
+        default: perm = "bị từ chối"
+        }
+        return "\(modes.isEmpty ? "THIẾU chế độ nền" : modes.joined(separator: " + ")) • vị trí: \(perm)"
     }
 
     private var bleText: String {

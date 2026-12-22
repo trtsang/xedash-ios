@@ -34,7 +34,7 @@ enum Turn: UInt8 {
 /// Goi du lieu phone -> board.
 /// byte0 = 0x01 | byte1 = ma re | byte2-3 = khoang cach den cho re (m, u16) |
 /// byte4-5 = ETA (phut, u16) | byte6-9 = quang duong con lai (m, u32) | byte10.. = ten duong ASCII (toi da 39)
-struct NavPacket {
+struct NavPacket: Equatable {
     var turn: Turn
     var distanceToTurn: Int
     var etaMinutes: Int

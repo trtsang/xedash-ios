@@ -9,6 +9,7 @@ struct ContentView: View {
     @EnvironmentObject private var nav: Navigator
     @ObservedObject private var dev = DevSettings.shared
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var query = ""
     @State private var results: [MKMapItem] = []
     @State private var searching = false
@@ -31,17 +32,38 @@ struct ContentView: View {
         .toolbar(.hidden, for: .navigationBar)
         .onAppear { loc.start() }
         .onChange(of: nav.followTick) { _, _ in
-            guard nav.isNavigating, let c = nav.currentCoord else { return }
-            withAnimation(.linear(duration: 0.5)) {
-                camera = .camera(MapCamera(centerCoordinate: c, distance: 600,
-                                           heading: nav.currentHeading, pitch: 50))
+            guard scenePhase == .active, nav.isNavigating, let c = nav.currentCoord else { return }
+            // 1 lan/giay (khop nhip cap nhat), ban do phang: truoc day nghieng 3D 50 do + cap nhat 2 lan/giay lam GPU/RAM luon day
+            withAnimation(.linear(duration: 1.0)) {
+                camera = .camera(MapCamera(centerCoordinate: c, distance: 700,
+                                           heading: nav.currentHeading, pitch: 35))
+            }
+        }
+        .onChange(of: scenePhase) { _, p in
+            // Quay lai app: dua camera ve cho xe dang o (ban do vua duoc tao lai)
+            if p == .active, nav.isNavigating, let c = nav.currentCoord {
+                camera = .camera(MapCamera(centerCoordinate: c, distance: 700, heading: nav.currentHeading, pitch: 35))
             }
         }
     }
 
+    /// Nen tam cho cac khung chu/nut (khong dung hieu ung lam mo `.regularMaterial`: no phai ve lai lop mo tren ban do
+    /// moi khung hinh khi ban do dang chuyen dong, rat ton GPU).
+    private var panelFill: Color { Color(.systemBackground).opacity(0.94) }
+
     // MARK: Ban do
 
+    @ViewBuilder
     private var mapLayer: some View {
+        if scenePhase == .background {
+            // Xuong nen: go han ban do 3D khoi bo nho (MapKit an hang tram MB). Dan duong va gui board van chay ngam.
+            Color(.systemBackground).ignoresSafeArea()
+        } else {
+            liveMap
+        }
+    }
+
+    private var liveMap: some View {
         Map(position: $camera) {
             UserAnnotation()
             if let plan = nav.plan {
@@ -65,6 +87,7 @@ struct ContentView: View {
                 }
             }
         }
+        .mapStyle(.standard(elevation: .flat, pointsOfInterest: nav.isNavigating ? .excludingAll : .all))
         .mapControls {
             MapUserLocationButton()
             MapCompass()
@@ -81,12 +104,12 @@ struct ContentView: View {
                 Image(systemName: "chevron.left")
                     .font(.headline)
                     .frame(width: 44, height: 44)
-                    .background(.regularMaterial, in: Circle())
+                    .background(panelFill, in: Circle())
             }
             if nav.isNavigating {
                 Text("Đang dẫn đường").font(.subheadline.bold())
                     .padding(.horizontal, 12).padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
+                    .background(panelFill, in: Capsule())
                 Spacer()
             } else {
                 searchBar
@@ -109,7 +132,7 @@ struct ContentView: View {
             }
         }
         .padding(12)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .background(panelFill, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var resultList: some View {
@@ -146,7 +169,7 @@ struct ContentView: View {
             }
         }
         .frame(maxHeight: 280)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .background(panelFill, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func search() async {
@@ -202,7 +225,7 @@ struct ContentView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .background(panelFill, in: RoundedRectangle(cornerRadius: 16))
         .opacity(shouldShowPanel ? 1 : 0)
         .allowsHitTesting(shouldShowPanel)
     }
@@ -238,6 +261,8 @@ struct ContentView: View {
             if dev.unlocked {
                 Divider()
                 Text(statusLine)
+                    .font(.caption2).foregroundStyle(.secondary)
+                Text(verbatim: "RAM \(MemInfo.footprintMB()) MB")
                     .font(.caption2).foregroundStyle(.secondary)
                 if let d = nav.lastSent {
                     Text(d.hexString).font(.system(size: 9, design: .monospaced))

@@ -78,6 +78,14 @@ final class AppLog: ObservableObject {
         if entries.count > maxCount { entries.removeFirst(entries.count - maxCount) }
     }
 
+    /// Xuong nen: bo bot dong nhat ky giu trong RAM (file tren dia van day du) de app nhe nhat co the.
+    func trimMemory(keep: Int = 120) {
+        let work = {
+            if self.entries.count > keep { self.entries.removeFirst(self.entries.count - keep) }
+        }
+        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
+    }
+
     func clear() {
         entries.removeAll()
         fileQueue.sync { try? "".write(to: fileURL, atomically: true, encoding: .utf8) }

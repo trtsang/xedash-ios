@@ -28,6 +28,7 @@ jobs:
 
       - name: Build (chua ky)
         run: |
+          set +e
           xcodebuild \
             -project TTSDash.xcodeproj \
             -scheme TTSDash \
@@ -39,7 +40,14 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             CURRENT_PROJECT_VERSION=${{ github.run_number }} \
-            build
+            build > build.log 2>&1
+          code=$?
+          tail -n 25 build.log
+          if [ $code -ne 0 ]; then
+            # Dua loi bien dich ra phan "Annotations" cua lan chay de doc nhanh (khong can tai log)
+            grep -E "error:" build.log | sed 's#.*/TTSDash/#TTSDash/#' | sort -u | head -25 | while IFS= read -r line; do echo "::error::${line:0:380}"; done
+          fi
+          exit $code
 
       - name: Dong goi IPA
         run: |
