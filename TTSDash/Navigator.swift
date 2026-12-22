@@ -89,6 +89,7 @@ final class Navigator: ObservableObject {
         var gpsGapMaxMs = 0
         var selects = 0
         var selectMsMax = 0
+        var gpsKicks = 0
     }
     private var diag = Diag()
     /// Thong ke them (Bluetooth...) do noi khac cung cap, ghi cung nhat ky.
@@ -286,6 +287,12 @@ final class Navigator: ObservableObject {
             sideStore.ensureLoaded(near: loc.coordinate)   // tai truoc duong/ho quanh cho dang dung ngay khi mo app
         }
         ingest(loc)
+        // Du phong khi o nen: neu bo hen gio bi iOS tri hoan (> 1.5 s khong chay), moi lan GPS bao ve (~1 lan/giay) van gui chi duong
+        // -> board khong bao gio mat tin hieu chi vi hen gio cua app nen bi bop.
+        if isNavigating, inBackground, diag.lastTick != .distantPast, nowFix.timeIntervalSince(diag.lastTick) > 1.5 {
+            diag.gpsKicks += 1
+            tickSend()
+        }
     }
 
     /// GPS chi cap nhat ~1 lan/giay: giua hai lan, suy ra vi tri tu toc do va huong de ban do muot (4 lan/giay).
@@ -506,7 +513,7 @@ final class Navigator: ObservableObject {
         diag = Diag()
         diag.lastTick = d.lastTick
         let a = "30 s qua: nhịp gửi \(d.ticks) lần (trễ tối đa \(d.tickGapMaxMs) ms), gửi \(d.framesSent) khung, bỏ \(d.framesSkipped) khung nghẽn"
-        let b = "GPS \(d.gpsFixes) lần (cách nhau tối đa \(d.gpsGapMaxMs) ms), chọn đường nhánh \(d.selects) lần (tối đa \(d.selectMsMax) ms)"
+        let b = "GPS \(d.gpsFixes) lần (cách nhau tối đa \(d.gpsGapMaxMs) ms, phải dùng GPS đánh thức gửi \(d.gpsKicks) lần), chọn đường nhánh \(d.selects) lần (tối đa \(d.selectMsMax) ms)"
         let c = "máy \(DeviceInfo.thermalText()), tiết kiệm pin \(DeviceInfo.lowPower() ? "BẬT" : "tắt"), RAM trống \(MemInfo.headroomMB()) MB"
         AppLog.shared.add("NEN", a + ", " + b + ", " + c)
         AppLog.shared.add("NEN", sideStore.statLine())

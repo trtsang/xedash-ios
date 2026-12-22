@@ -390,7 +390,14 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func sendNav(_ data: Data) {
         guard link == .ready, let p = peripheral, let c = navChar else { pending.removeAll(); return }
         if data.first == 0x00 { pending.removeAll() }          // ket thuc chi dan: bo moi goi cu
-        else if pending.count > 30 { pending.removeAll(); statOverflow += 1 }   // nghen: bo goi cu, goi moi se den ngay sau
+        else if pending.count > 30 {
+            // nghen: bo hang doi cu (ban do / duong nhanh se co khung moi ngay sau) nhung GIU goi chi dan 0x01 moi nhat vi no quan trong nhat
+            let keep = pending.last(where: { $0.first == 0x01 })
+            pending.removeAll()
+            if let k = keep { pending.append(k) }
+            statOverflow += 1
+        }
+        if data.first == 0x01 { pending.removeAll { $0.first == 0x01 } }   // chi can goi chi dan moi nhat dang cho
         pending.append(data)
         if pending.count > statMaxPending { statMaxPending = pending.count }
         flushPending(p, c)
