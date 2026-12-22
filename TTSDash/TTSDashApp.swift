@@ -36,6 +36,12 @@ final class AppCore {
             if wifi.isReady { wifi.send(d) } else { ble.sendNav(d) }
         }
         nav.isBusy = { !wifi.isReady && ble.hasBacklog }
+        // Anh bia nhac: board bao ten bai, app tim anh tren internet roi gui xuong board
+        let art = ArtworkFetcher.shared
+        art.ble = ble
+        ble.onNowPlaying = { art.handle($0) }
+        ble.onArtAck = { art.ack(key: $0, status: $1) }
+        ble.onSessionEnded = { art.reset() }
         nav.maxWriteProvider = { wifi.isReady ? 240 : ble.maxWrite }
         if background && TripStore.load() == nil {
             loc.startPassive()   // mo nen ma khong co chuyen di: khong bat GPS lien tuc

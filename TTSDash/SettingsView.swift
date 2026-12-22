@@ -8,6 +8,7 @@ struct SettingsView: View {
     @AppStorage("boardPassword") private var savedPassword = "0000"
     @AppStorage("avoidHighway") private var avoidHighway = false
     @AppStorage("avoidToll") private var avoidToll = false
+    @AppStorage("artLookup") private var artLookup = true
     @State private var newName = ""
     @State private var newPassword = ""
 
@@ -116,6 +117,14 @@ struct SettingsView: View {
                     Text("Board hiện pop-up tin nhắn (SMS, Messenger, Zalo, Telegram, WhatsApp, Viber…) và cuộc gọi đến có nút Nghe / Từ chối. Để iPhone cho phép: Cài đặt → Bluetooth → bấm (i) cạnh tên board → bật \"Chia sẻ thông báo hệ thống\". Cần ghép đôi Bluetooth với board (iPhone sẽ hỏi lần đầu).")
                 }
 
+                Section {
+                    Toggle("Tự tìm ảnh bìa nhạc cho board", isOn: $artLookup)
+                } header: {
+                    Text("Ảnh bìa nhạc")
+                } footer: {
+                    Text("iPhone không đưa ảnh bìa của app nhạc cho board được, nên app lấy tên bài và nghệ sĩ từ board, tìm ảnh trên iTunes (Apple) hoặc Deezer rồi gửi xuống. Tên bài và nghệ sĩ được gửi tới các dịch vụ đó. Cần mở app TTS Dash (chạy nền được) và có mạng; không tìm thấy thì board giữ hình vòng tròn.")
+                }
+
                 Section("Thông tin") {
                     HStack {
                         Text("Phiên bản")
@@ -127,6 +136,9 @@ struct SettingsView: View {
             }
             .navigationTitle("Cài đặt")
             .navigationBarTitleDisplayMode(.inline)
+            .onChange(of: artLookup) { _, on in
+                if on { ble.refreshNowPlaying() }
+            }
     }
 
     private var statusText: String {

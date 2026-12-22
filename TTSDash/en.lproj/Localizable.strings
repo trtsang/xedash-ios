@@ -113,3 +113,7 @@
 " (lỗi tải: %@)" = " (load error: %@)";
 "Tốc độ %lld km/h • %@ • bản đồ %lld điểm • đường nhánh %lld" = "Speed %lld km/h • %@ • map %lld points • side roads %lld";
 "Đã khôi phục chuyến đi, đang dẫn đường tiếp." = "Trip restored, navigation resumed.";
+"Board chưa có kênh ảnh bìa: cần nạp firmware mới, hoặc tắt/bật Bluetooth điện thoại rồi kết nối lại." = "The board has no cover-art channel yet: flash the new firmware, or toggle the phone's Bluetooth off and on and reconnect.";
+"Tự tìm ảnh bìa nhạc cho board" = "Look up music cover art for the board";
+"Ảnh bìa nhạc" = "Music cover art";
+"iPhone không đưa ảnh bìa của app nhạc cho board được, nên app lấy tên bài và nghệ sĩ từ board, tìm ảnh trên iTunes (Apple) hoặc Deezer rồi gửi xuống. Tên bài và nghệ sĩ được gửi tới các dịch vụ đó. Cần mở app TTS Dash (chạy nền được) và có mạng; không tìm thấy thì board giữ hình vòng tròn." = "The iPhone cannot hand a music app's cover art to the board, so this app takes the song and artist from the board, finds the picture on iTunes (Apple) or Deezer and sends it down. The song and artist names are sent to those services. The TTS Dash app must be running (background is fine) and online; if nothing is found the board keeps its circle graphic.";

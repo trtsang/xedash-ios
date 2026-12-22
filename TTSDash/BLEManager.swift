@@ -5,6 +5,8 @@ enum BLEID {
     static let service = CBUUID(string: "7D5E0001-6B1C-4C1E-9A52-3F1B2F9C0A10")
     static let nav = CBUUID(string: "7D5E0002-6B1C-4C1E-9A52-3F1B2F9C0A10")
     static let config = CBUUID(string: "7D5E0003-6B1C-4C1E-9A52-3F1B2F9C0A10")
+    static let action = CBUUID(string: "7D5E0005-6B1C-4C1E-9A52-3F1B2F9C0A10")   // board -> app (notify): ten bai dang phat, ket qua nhan anh bia
+    static let art = CBUUID(string: "7D5E0006-6B1C-4C1E-9A52-3F1B2F9C0A10")      // app -> board: anh bia JPEG
 }
 
 struct FoundBoard: Identifiable {
@@ -33,11 +35,19 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private var peripheral: CBPeripheral?
     private var navChar: CBCharacteristic?
     private var cfgChar: CBCharacteristic?
+    private var actChar: CBCharacteristic?
+    private var artChar: CBCharacteristic?
     private var wantConnected = false
     private var pendingCmd: UInt8 = 0
     private var pendingPassword: String?
 
     private let lastBoardKey = "lastBoardID"
+
+    /// Board bao bai dang phat (de app tim anh bia) / bao ket qua nhan anh bia. Chay tren luong chinh.
+    var onNowPlaying: ((NowPlaying) -> Void)?
+    var onArtAck: ((UInt32, UInt8) -> Void)?
+    /// Mat ket noi / tat Bluetooth / doi board: phien ket noi cu ket thuc.
+    var onSessionEnded: (() -> Void)?
 
     var password: String {
         UserDefaults.standard.string(forKey: "boardPassword") ?? "0000"
@@ -60,6 +70,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             if link == .idle { autoConnectOrScan() }
         } else {
             link = .idle
+            endSession()
         }
     }
 
@@ -101,6 +112,9 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         peripheral = nil
         navChar = nil
         cfgChar = nil
+        actChar = nil
+        artChar = nil
+        endSession()
         link = .idle
         boardName = ""
     }
@@ -135,7 +149,16 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         navChar = nil
         cfgChar = nil
+        actChar = nil
+        artChar = nil
+        endSession()
         retryIfWanted()
+    }
+
+    /// Bo hang doi anh bia + bao cho bo tim anh de quen phien cu (board moi ket noi lai se bao lai bai dang phat).
+    private func endSession() {
+        artQueue.removeAll()
+        onSessionEnded?()
     }
 
     private func retryIfWanted() {
@@ -154,13 +177,15 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             info = L("Thiết bị này không phải board TTS Dash.")
             return
         }
-        peripheral.discoverCharacteristics([BLEID.nav, BLEID.config], for: svc)
+        peripheral.discoverCharacteristics([BLEID.nav, BLEID.config, BLEID.action, BLEID.art], for: svc)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         for c in service.characteristics ?? [] {
             if c.uuid == BLEID.nav { navChar = c }
             if c.uuid == BLEID.config { cfgChar = c }
+            if c.uuid == BLEID.action { actChar = c }
+            if c.uuid == BLEID.art { artChar = c }
         }
         if navChar != nil && cfgChar != nil {
             authenticate()
@@ -235,14 +260,116 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard characteristic.uuid == BLEID.config, error == nil, let d = characteristic.value, d.count >= 3 else { return }
+        guard error == nil, let d = characteristic.value else { return }
+        if characteristic.uuid == BLEID.action {
+            handleAction(d)
+            return
+        }
+        guard characteristic.uuid == BLEID.config, d.count >= 3 else { return }
         let b = [UInt8](d)
         boardTheme = Int(b[1])
         boardNotify = b[2] != 0
         if b[0] == 1 {
-            if link != .ready { link = .ready }
+            if link != .ready {
+                link = .ready
+                subscribeAction(peripheral)
+            }
         } else if link == .authenticating {
             link = .wrongPassword
+        }
+    }
+
+    // MARK: Ten bai dang phat + anh bia (kenh ACTION va ART)
+
+    /// Bat notify tren ACTION: board se bao ten bai (0x03) va ket qua nhan anh (0x04). Chi can sau khi da xac thuc.
+    private func subscribeAction(_ p: CBPeripheral) {
+        guard let a = actChar else {
+            AppLog.shared.add("ANH", "Board không có kênh báo tên bài (firmware cũ?), không tìm được ảnh bìa")
+            return
+        }
+        p.setNotifyValue(true, for: a)
+        if artChar == nil {
+            info = L("Board chưa có kênh ảnh bìa: cần nạp firmware mới, hoặc tắt/bật Bluetooth điện thoại rồi kết nối lại.")
+        }
+    }
+
+    /// Xin board bao lai bai dang phat (tat roi bat lai notify). Dung khi vua bat tinh nang tim anh bia.
+    func refreshNowPlaying() {
+        guard link == .ready, let p = peripheral, let a = actChar else { return }
+        p.setNotifyValue(false, for: a)
+        p.setNotifyValue(true, for: a)
+    }
+
+    private func u32(_ b: [UInt8], _ o: Int) -> UInt32 {
+        var v: UInt32 = UInt32(b[o])
+        v |= UInt32(b[o + 1]) << 8
+        v |= UInt32(b[o + 2]) << 16
+        v |= UInt32(b[o + 3]) << 24
+        return v
+    }
+
+    private func le32(_ v: UInt32) -> [UInt8] {
+        return [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 24) & 0xFF)]
+    }
+
+    /// 0x03 [co][khoa u32][thoi luong u16][do dai ten][do dai nghe si][do dai album][ten][nghe si][album] | 0x04 [khoa u32][ma ket qua]
+    /// (0x01 / 0x02 chi dung cho Android: bo qua)
+    private func handleAction(_ d: Data) {
+        let b = [UInt8](d)
+        guard let code = b.first else { return }
+        if code == 0x03 && b.count >= 11 {
+            let key = u32(b, 2)
+            let dur = Int(b[6]) | (Int(b[7]) << 8)
+            let lt = Int(b[8])
+            let la = Int(b[9])
+            let lb = Int(b[10])
+            guard b.count >= 11 + lt + la + lb else { return }
+            let title = String(decoding: b[11..<(11 + lt)], as: UTF8.self)
+            let artist = String(decoding: b[(11 + lt)..<(11 + lt + la)], as: UTF8.self)
+            let album = String(decoding: b[(11 + lt + la)..<(11 + lt + la + lb)], as: UTF8.self)
+            let np = NowPlaying(key: key, title: title, artist: artist, album: album, durationSec: dur, playing: (b[1] & 1) != 0)
+            onNowPlaying?(np)
+        } else if code == 0x04 && b.count >= 6 {
+            onArtAck?(u32(b, 1), b[5])
+        }
+    }
+
+    // MARK: Gui anh bia
+    // Kenh ART: ghi khong phan hoi, moi goi deu phai den du va dung thu tu (khac chi duong: khong duoc bo goi cu).
+
+    private var artQueue: [Data] = []
+
+    /// Gui anh bia (JPEG baseline 196x196, <= 32 KB) cua bai co khoa `key`. Tra ve false neu chua gui duoc (chua ket noi, board khong co kenh ART).
+    func sendArt(key: UInt32, jpeg: Data) -> Bool {
+        guard link == .ready, let p = peripheral, let c = artChar, jpeg.count > 0, jpeg.count <= 32 * 1024 else { return false }
+        let bytes = [UInt8](jpeg)
+        artQueue.removeAll()   // anh dang gui do dang bi thay: board se bo anh do khi nhan goi bat dau moi
+        var begin: [UInt8] = [0x40]
+        begin += le32(key)
+        begin += le32(UInt32(bytes.count))
+        begin += le32(Crc32.of(jpeg))
+        artQueue.append(Data(begin))
+        let chunk = max(20, maxWrite) - 5
+        var off = 0
+        while off < bytes.count {
+            let n = min(chunk, bytes.count - off)
+            var f: [UInt8] = [0x41]
+            f += le32(UInt32(off))
+            f += bytes[off..<(off + n)]
+            artQueue.append(Data(f))
+            off += n
+        }
+        var end: [UInt8] = [0x42]
+        end += le32(key)
+        artQueue.append(Data(end))
+        flushArt(p, c)
+        return true
+    }
+
+    private func flushArt(_ p: CBPeripheral, _ c: CBCharacteristic) {
+        while let d = artQueue.first, p.canSendWriteWithoutResponse {
+            p.writeValue(d, for: c, type: .withoutResponse)
+            artQueue.removeFirst()
         }
     }
 
@@ -273,6 +400,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     }
 
     func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
-        if let c = navChar { flushPending(peripheral, c) }
+        if let c = navChar { flushPending(peripheral, c) }   // chi duong truoc (can ngay), anh bia sau
+        if let c = artChar { flushArt(peripheral, c) }
     }
 }
