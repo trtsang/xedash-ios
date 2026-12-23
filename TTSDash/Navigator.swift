@@ -55,6 +55,7 @@ final class Navigator: ObservableObject {
     /// Noi nhan goi du lieu (Phan 2 se noi vao Bluetooth).
     var onSend: ((Data) -> Void)?
     /// Goi khi dan duong ket thuc (de tat GPS neu luc do app dang chay nen, khong ton pin vo ich).
+    var onStarted: (() -> Void)?
     var onStopped: (() -> Void)?
     /// Duong truyen dang nghen (con goi cho gui): bo qua khung ban do nay, khung sau se moi hon.
     var isBusy: () -> Bool = { false }
@@ -230,6 +231,7 @@ final class Navigator: ObservableObject {
                 self?.tickSim()
             }
         }
+        onStarted?()   // LocationService: bat GPS chinh xac cao + chay nen cho den khi dung dan duong
     }
 
     func stop() {

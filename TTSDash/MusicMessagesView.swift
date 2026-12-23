@@ -1,11 +1,15 @@
 import SwiftUI
 
 /// Man hinh "Tin nhan & nhac": nhac (AMS), tin nhan / cuoc goi (ANCS) di thang tu iPhone sang board bang Bluetooth, KHONG qua app.
-/// Man hinh nay chi cho biet dang ket o buoc nao (board bao co trang thai, firmware v0.20+) va cach go.
+/// Cho biet dang ket o buoc nao (board bao co trang thai, firmware v0.20+), cach go, va cai dat thong bao / anh bia (loai thong bao, thoi gian hien, an noi dung: firmware v0.21+).
 struct MusicMessagesView: View {
     @AppStorage("appLang") private var appLang = "vi"   // doc de giao dien dung lai khi doi ngon ngu
+    @AppStorage("artLookup") private var artLookup = true
     @EnvironmentObject var ble: BLEManager
     @State private var repairSent = false
+    @State private var testSent = false
+    @State private var secsDraft = 7                    // gia tri dang keo; chi gui xuong board sau khi dung tay 0,5 giay
+    @State private var secsTask: Task<Void, Never>?
 
     private enum Mark { case ok, wait, bad, off }
 
@@ -14,16 +18,23 @@ struct MusicMessagesView: View {
     var body: some View {
         List {
             Section {
-                Text("Nhạc, tin nhắn và cuộc gọi đi thẳng từ iPhone sang board bằng Bluetooth, không đi qua app. Màn hình này chỉ cho bạn biết đang kẹt ở bước nào và cách sửa.")
+                Text("Nhạc, tin nhắn và cuộc gọi đi thẳng từ iPhone sang board bằng Bluetooth, không đi qua app. Ở đây bạn xem đang kẹt ở bước nào, chọn loại thông báo hiện trên board và bật tắt ảnh bìa nhạc.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
             if ble.link != .ready {
                 notConnectedSection
-            } else if !ble.flagsKnown {
-                oldFirmwareSection
             } else {
-                statusSection
+                if ble.flagsKnown {
+                    statusSection
+                    nowPlayingSection
+                } else {
+                    oldFirmwareSection
+                }
+                notifySettingsSection
+            }
+            artSection
+            if ble.link == .ready && ble.flagsKnown {
                 actionSection
             }
             helpSection
@@ -31,6 +42,13 @@ struct MusicMessagesView: View {
         .navigationTitle("Tin nhắn & nhạc")
         .navigationBarTitleDisplayMode(.inline)
         .task { await pollStatus() }
+        .onAppear { secsDraft = ble.boardNotifySecs }
+        .onChange(of: ble.notifySettingsKnown) { _, known in
+            if known { secsDraft = ble.boardNotifySecs }
+        }
+        .onChange(of: artLookup) { _, on in
+            if on { ble.refreshNowPlaying() }
+        }
     }
 
     /// Doc lai trang thai vai giay mot lan khi man hinh dang mo (phong khi thong bao tu board bi lo).
@@ -67,6 +85,96 @@ struct MusicMessagesView: View {
             pairRow
             musicRow
             messageRow
+        }
+    }
+
+    /// Bai dang phat (board bao ten bai khi co nhac chay).
+    @ViewBuilder
+    private var nowPlayingSection: some View {
+        if let np = ble.nowPlaying, !(np.title.isEmpty && np.artist.isEmpty) {
+            Section("Đang phát") {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(np.title.isEmpty ? L("(không rõ tên bài)") : np.title)
+                        .font(.headline)
+                    if !np.artist.isEmpty {
+                        Text(np.artist)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(np.playing ? L("Đang phát") : L("Tạm dừng"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    private func maskBinding(_ bit: Int) -> Binding<Bool> {
+        Binding(
+            get: { ble.boardNotifyMask & bit != 0 },
+            set: { on in ble.setBoardNotifyMask(on ? (ble.boardNotifyMask | bit) : (ble.boardNotifyMask & ~bit)) })
+    }
+
+    /// Cai dat thong bao luu ngay tren board (mat dien van nho).
+    private var notifySettingsSection: some View {
+        Section {
+            Toggle("Hiện thông báo trên board", isOn: Binding(
+                get: { ble.boardNotify },
+                set: { ble.setBoardNotify($0) }))
+            if ble.notifySettingsKnown {
+                Toggle("Tin nhắn (SMS, Messenger, Zalo, Telegram, WhatsApp, Viber...)", isOn: maskBinding(1))
+                    .disabled(!ble.boardNotify)
+                Toggle("Cuộc gọi đến (có nút Nghe / Từ chối)", isOn: maskBinding(2))
+                    .disabled(!ble.boardNotify)
+                Toggle("Cuộc gọi nhỡ", isOn: maskBinding(4))
+                    .disabled(!ble.boardNotify)
+                Stepper(value: $secsDraft, in: 3...20) {
+                    Text(Lf("Hiện thông báo %lld giây", secsDraft))
+                }
+                .disabled(!ble.boardNotify)
+                .onChange(of: secsDraft) { _, v in
+                    secsTask?.cancel()
+                    secsTask = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 500_000_000)
+                        if !Task.isCancelled { ble.setBoardNotifySecs(v) }
+                    }
+                }
+                Toggle("Ẩn nội dung tin nhắn (chỉ hiện người gửi)", isOn: Binding(
+                    get: { ble.boardHideBody },
+                    set: { ble.setBoardHideBody($0) }))
+                    .disabled(!ble.boardNotify)
+                Button {
+                    ble.sendTestNotification()
+                    testSent = true
+                } label: {
+                    Label(L("Gửi thông báo thử lên board"), systemImage: "paperplane")
+                }
+                .disabled(!ble.boardNotify)
+                if testSent {
+                    Text(L("Board sẽ hiện thông báo thử theo đúng cài đặt ở trên. Thông báo thử là tin nhắn nên sẽ không hiện nếu bạn đã tắt mục Tin nhắn."))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            Text("Thông báo trên màn hình board")
+        } footer: {
+            if ble.notifySettingsKnown {
+                Text("Các cài đặt này lưu trên board, mất điện vẫn nhớ. Thông báo chỉ hiện với các app nhắn tin và cuộc gọi; quảng cáo, like, nhắc nhở... bị lọc bỏ để không làm rối mắt khi đang lái.")
+            } else {
+                Text("Cần firmware v0.21 trở lên để chọn loại thông báo, thời gian hiện và ẩn nội dung tin nhắn. Hiện chỉ bật / tắt được tất cả. Nạp firmware mới bằng CAP_NHAT_NHANH.bat.")
+            }
+        }
+    }
+
+    private var artSection: some View {
+        Section {
+            Toggle("Tự tìm ảnh bìa nhạc cho board", isOn: $artLookup)
+        } header: {
+            Text("Ảnh bìa nhạc")
+        } footer: {
+            Text("iPhone không đưa ảnh bìa của app nhạc cho board được, nên app lấy tên bài và nghệ sĩ từ board, tìm ảnh trên iTunes (Apple) hoặc Deezer rồi gửi xuống. Tên bài và nghệ sĩ được gửi tới các dịch vụ đó. Cần mở app TTS Dash (chạy nền được) và có mạng; không tìm thấy thì board giữ hình vòng tròn.")
         }
     }
 

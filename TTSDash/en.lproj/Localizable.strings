@@ -166,3 +166,19 @@
 "Yêu cầu iPhone ghép đôi khi nối board" = "Ask the iPhone to pair when connecting to the board";
 "Ghép đôi Bluetooth (nhạc, tin nhắn)" = "Bluetooth pairing (music, messages)";
 "Bật (mặc định): app báo iOS là board cần ANCS, iOS tự ghép đôi và hỏi chia sẻ thông báo ngay khi nối. Có hiệu lực từ lần nối sau. Tắt nếu iPhone cứ hiện hộp thoại ghép đôi liên tục." = "On (default): the app tells iOS the board needs ANCS, so iOS pairs and asks about sharing notifications as soon as it connects. Takes effect from the next connection. Turn off if the iPhone keeps showing the pairing dialog.";
+
+/* 0.14.1: man hinh Tin nhan & nhac co cai dat */
+"Nhạc, tin nhắn và cuộc gọi đi thẳng từ iPhone sang board bằng Bluetooth, không đi qua app. Ở đây bạn xem đang kẹt ở bước nào, chọn loại thông báo hiện trên board và bật tắt ảnh bìa nhạc." = "Music, messages and calls go straight from the iPhone to the board over Bluetooth, not through the app. Here you can see which step is stuck, choose which notifications the board shows, and turn cover art on or off.";
+"Đang phát" = "Now playing";
+"Tạm dừng" = "Paused";
+"(không rõ tên bài)" = "(unknown title)";
+"Hiện thông báo trên board" = "Show notifications on the board";
+"Tin nhắn (SMS, Messenger, Zalo, Telegram, WhatsApp, Viber...)" = "Messages (SMS, Messenger, Zalo, Telegram, WhatsApp, Viber...)";
+"Cuộc gọi đến (có nút Nghe / Từ chối)" = "Incoming calls (with Answer / Decline buttons)";
+"Cuộc gọi nhỡ" = "Missed calls";
+"Hiện thông báo %lld giây" = "Show notifications for %lld s";
+"Ẩn nội dung tin nhắn (chỉ hiện người gửi)" = "Hide message text (show sender only)";
+"Gửi thông báo thử lên board" = "Send a test notification to the board";
+"Board sẽ hiện thông báo thử theo đúng cài đặt ở trên. Thông báo thử là tin nhắn nên sẽ không hiện nếu bạn đã tắt mục Tin nhắn." = "The board will show a test notification using the settings above. The test is a message, so it will not appear if you turned off Messages.";
+"Các cài đặt này lưu trên board, mất điện vẫn nhớ. Thông báo chỉ hiện với các app nhắn tin và cuộc gọi; quảng cáo, like, nhắc nhở... bị lọc bỏ để không làm rối mắt khi đang lái." = "These settings are stored on the board and survive power loss. Only messaging apps and calls are shown; ads, likes, reminders... are filtered out so they do not distract you while riding.";
+"Cần firmware v0.21 trở lên để chọn loại thông báo, thời gian hiện và ẩn nội dung tin nhắn. Hiện chỉ bật / tắt được tất cả. Nạp firmware mới bằng CAP_NHAT_NHANH.bat." = "Firmware v0.21 or newer is needed to choose notification types, display time and hide message text. For now you can only turn everything on or off. Flash the new firmware with CAP_NHAT_NHANH.bat.";

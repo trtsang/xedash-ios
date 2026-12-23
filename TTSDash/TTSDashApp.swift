@@ -29,9 +29,14 @@ final class AppCore {
         if CBManager.authorization == .allowedAlways { ble.activate() }
         let nav = self.nav, ble = self.ble, wifi = self.wifi, loc = self.loc
         loc.onLocation = { nav.ingestReal($0) }
+        // GPS chi chay khi can (xem LocationService): dan duong -> do chinh xac cao + chay nen; ket thuc -> tat (tru khi man hinh ban do dang mo).
+        nav.onStarted = {
+            loc.setNavigating(true)
+            loc.refreshRelaunchMonitoring()
+        }
         nav.onStopped = {
-            // Ket thuc chuyen di luc dang o nen: dung nhan GPS lien tuc (van giu su kien doi vi tri lon neu duoc cap "Luon luon")
-            if UIApplication.shared.applicationState == .background { loc.stop() }
+            loc.setNavigating(false)
+            loc.refreshRelaunchMonitoring()
         }
         nav.onSend = { d in
             if wifi.isReady { wifi.send(d) } else { ble.sendNav(d) }
@@ -48,11 +53,11 @@ final class AppCore {
         ble.onArtAck = { art.ack(key: $0, status: $1) }
         ble.onSessionEnded = { art.reset() }
         nav.maxWriteProvider = { wifi.isReady ? 240 : ble.maxWrite }
-        if background && TripStore.load() == nil {
-            loc.startPassive()   // mo nen ma khong co chuyen di: khong bat GPS lien tuc
-        } else {
-            loc.start()
-        }
+        // Khong bat GPS luc khoi dong. Chi khi con chuyen di dang luu (iOS tat app giua chuyen roi mo lai / nguoi dung mo lai app)
+        // thi bat toi da 2 phut de tinh lai tuyen va dan duong tiep. Khong co chuyen di thi huy luon su kien "doi vi tri lon" (xem LocationService).
+        loc.setForeground(!background)
+        loc.refreshRelaunchMonitoring()
+        if TripStore.load() != nil { loc.beginResumeWindow() }
     }
 }
 
@@ -105,7 +110,7 @@ struct TTSDashApp: App {
         }
     }
 
-    /// Doi trang thai app: xuong nen thi giai phong bo nho (iOS giet app an nhieu RAM truoc), khong dan duong thi tat GPS.
+    /// Doi trang thai app: xuong nen thi giai phong bo nho (iOS giet app an nhieu RAM truoc); GPS do LocationService quyet dinh.
     private func phaseChanged(_ p: ScenePhase) {
         AppLog.shared.markCleanExit(p != .active)
         AppLog.shared.add("APP", "trạng thái app: \(p), RAM \(MemInfo.footprintMB()) MB")
@@ -116,9 +121,9 @@ struct TTSDashApp: App {
         case .background:
             AppLog.shared.trimMemory()
             URLCache.shared.removeAllCachedResponses()
-            if !nav.isNavigating { loc.stop() }
+            loc.setForeground(false)   // khong dan duong thi GPS tat; dang dan duong thi van chay nen
         case .active:
-            loc.start()
+            loc.setForeground(true)    // man hinh ban do dang mo thi GPS tu bat lai
         default:
             break
         }

@@ -31,6 +31,7 @@ struct ContentView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .onAppear { loc.start() }
+        .onDisappear { loc.stop() }   // roi man hinh ban do: tat GPS (tru khi dang dan duong)
         .onChange(of: nav.followTick) { _, _ in
             guard scenePhase == .active, nav.isNavigating, let c = nav.currentCoord else { return }
             // 1 lan/giay (khop nhip cap nhat), ban do phang: truoc day nghieng 3D 50 do + cap nhat 2 lan/giay lam GPU/RAM luon day

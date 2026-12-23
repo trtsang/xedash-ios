@@ -45,6 +45,16 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published var boardName = ""
     @Published var boardTheme = 0      // 0 toi, 1 sang
     @Published var boardNotify = true
+    /// Cai dat thong bao tren board (firmware v0.21+, bao qua 3 byte cuoi cua doc cau hinh): loai thong bao (bit0 tin nhan, bit1 cuoc goi den,
+    /// bit2 cuoc goi nho), so giay the hien, an noi dung tin nhan. notifySettingsKnown = false: board dung firmware cu hoac chua doc duoc.
+    @Published var boardNotifyMask = 7
+    @Published var boardNotifySecs = 7
+    @Published var boardHideBody = false
+    @Published var notifySettingsKnown = false
+    /// Bai dang phat do board bao (de man hinh "Tin nhan & nhac" hien); nil khi chua co / da ngat ket noi.
+    @Published var nowPlaying: NowPlaying?
+    /// Thoi diem app vua ghi cai dat thong bao xuong board: ngay sau do bo qua gia tri doc ve (co the la ban cu dang bay tren duong) de nut gat khong nhay lai.
+    private var notifyWriteAt = Date.distantPast
     @Published var info = ""
     /// Buoc ket noi dang chay (hien tren man hinh chinh / man hinh ket noi de biet dang ket o dau).
     @Published var step = ""
@@ -506,7 +516,36 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
     func setBoardNotify(_ on: Bool) {
         boardNotify = on
+        notifyWriteAt = Date()
         sendConfig(0x14, [on ? 1 : 0])
+    }
+
+    /// Loai thong bao hien tren board: bit0 tin nhan, bit1 cuoc goi den, bit2 cuoc goi nho (firmware v0.21+).
+    func setBoardNotifyMask(_ m: Int) {
+        let v = m & 7
+        boardNotifyMask = v
+        notifyWriteAt = Date()
+        sendConfig(0x17, [UInt8(v)])
+    }
+
+    /// So giay the tin nhan hien tren board, 3...20 (firmware v0.21+).
+    func setBoardNotifySecs(_ s: Int) {
+        let v = min(20, max(3, s))
+        boardNotifySecs = v
+        notifyWriteAt = Date()
+        sendConfig(0x18, [UInt8(v)])
+    }
+
+    /// An noi dung tin nhan tren board, chi hien ten nguoi gui (firmware v0.21+).
+    func setBoardHideBody(_ on: Bool) {
+        boardHideBody = on
+        notifyWriteAt = Date()
+        sendConfig(0x19, [on ? 1 : 0])
+    }
+
+    /// Bao board hien thu mot thong bao (di qua dung bo loc nhu thong bao that). missed = true: thu the "cuoc goi nho". Firmware v0.21+.
+    func sendTestNotification(missed: Bool = false) {
+        sendConfig(0x1A, [missed ? 2 : 0])
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
@@ -545,9 +584,18 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         }
         guard characteristic.uuid == BLEID.config, d.count >= 3 else { return }
         let b = [UInt8](d)
+        let recentWrite = Date().timeIntervalSince(notifyWriteAt) < 1.5
         boardTheme = Int(b[1])
-        boardNotify = b[2] != 0
+        if !recentWrite { boardNotify = b[2] != 0 }
         if b.count >= 4 { applyFlags(b[3]) }   // firmware v0.20+: byte thu 4 = co trang thai nhac / tin nhan
+        if b.count >= 7 {                      // firmware v0.21+: loai thong bao, so giay hien the, an noi dung
+            if !recentWrite {
+                boardNotifyMask = Int(b[4] & 7)
+                boardNotifySecs = min(20, max(3, Int(b[5])))
+                boardHideBody = b[6] != 0
+            }
+            notifySettingsKnown = true
+        }
         if b[0] == 1 {
             if link != .ready {
                 disarmWatchdog()
@@ -583,6 +631,8 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         boardFlags = BoardFlags()
         flagsKnown = false
         ancsAuthorized = false
+        notifySettingsKnown = false
+        nowPlaying = nil
     }
 
     /// Doc lai trang thai tu board (man hinh "Tin nhan & nhac" goi vai giay mot lan, phong khi thong bao 0x06 bi lo).
@@ -674,6 +724,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             let artist = String(decoding: b[(11 + lt)..<(11 + lt + la)], as: UTF8.self)
             let album = String(decoding: b[(11 + lt + la)..<(11 + lt + la + lb)], as: UTF8.self)
             let np = NowPlaying(key: key, title: title, artist: artist, album: album, durationSec: dur, playing: (b[1] & 1) != 0)
+            nowPlaying = np
             onNowPlaying?(np)
         } else if code == 0x04 && b.count >= 6 {
             onArtAck?(u32(b, 1), b[5])
