@@ -19,6 +19,19 @@ struct FoundBoard: Identifiable {
     var viaSystem = false
 }
 
+/// Co trang thai nhac / tin nhan do board bao (firmware v0.20+): doc CONFIG byte thu 4 hoac ACTION 0x06.
+/// Nhac (AMS), tin nhan / cuoc goi (ANCS) di thang iPhone <-> board bang Bluetooth, khong qua app; app chi doc co de chi cho nguoi dung dang ket o buoc nao.
+struct BoardFlags: Equatable {
+    var raw: UInt8 = 0
+    var encrypted: Bool { raw & 0x01 != 0 }     // lien ket da ma hoa (da ghep doi)
+    var bonded: Bool { raw & 0x02 != 0 }        // board nho khoa ghep doi cua iPhone nay
+    var amsReady: Bool { raw & 0x04 != 0 }      // da noi dich vu dieu khien nhac cua iPhone
+    var ancsReady: Bool { raw & 0x08 != 0 }     // da noi dich vu thong bao (tin nhan / cuoc goi)
+    var musicActive: Bool { raw & 0x10 != 0 }   // board da nhan thong tin bai dang phat
+    var encFailed: Bool { raw & 0x20 != 0 }     // lan ma hoa gan nhat that bai
+    var secStarted: Bool { raw & 0x40 != 0 }    // board da yeu cau ma hoa / ghep doi trong phien nay
+}
+
 /// Ket noi Bluetooth toi board TTS Dash: quet, ket noi, xac thuc mat khau, gui goi chi duong va cau hinh.
 final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     enum Link: Equatable {
@@ -35,6 +48,11 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published var info = ""
     /// Buoc ket noi dang chay (hien tren man hinh chinh / man hinh ket noi de biet dang ket o dau).
     @Published var step = ""
+    /// Co trang thai nhac / tin nhan board bao. flagsKnown = false: chua doc duoc (chua ket noi) hoac board dung firmware cu (< v0.20).
+    @Published var boardFlags = BoardFlags()
+    @Published var flagsKnown = false
+    /// iPhone da cho board nhan thong bao he thong chua (Cai dat > Bluetooth > (i) > "Chia se thong bao he thong"). Chi co nghia sau khi da ghep doi.
+    @Published var ancsAuthorized = false
 
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
@@ -54,6 +72,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private var timeTimer: Timer?
 
     private let lastBoardKey = "lastBoardID"
+    private let lastBoardNameKey = "lastBoardName"
 
     /// Phien ban giao thuc ban do board bao qua ACTION 0x05: 1 = cu (gui duong nhanh moi khung), 2 = tap duong nhanh thua o he truc neo.
     /// Mac dinh 1 cho toi khi board bao (board cu khong bao). Dat lai 1 moi lan ket noi / mat ket noi.
@@ -131,8 +150,26 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
     /// Board dang ket noi voi iPhone o muc he thong (iOS / app khac giu) KHONG quang ba nua nen scanForPeripherals khong thay.
     /// Phai hoi iOS danh sach thiet bi dang ket noi co dich vu cua board roi noi vao.
+    /// iOS chi tra ve thiet bi theo dich vu no DA kham pha. Board ghep doi o muc he thong thuong chua tung kham pha dich vu rieng cua TTS Dash
+    /// (chi co dich vu chung 1800 / 1801 / 180A) nen hoi them theo dich vu chung roi loc: dung id da luu, ten da luu, hoac ten bat dau bang "tts".
     private func systemConnectedBoards() -> [CBPeripheral] {
-        central?.retrieveConnectedPeripherals(withServices: [BLEID.service]) ?? []
+        guard let central = central else { return [] }
+        var out: [CBPeripheral] = []
+        func add(_ p: CBPeripheral) {
+            if !out.contains(where: { $0.identifier == p.identifier }) { out.append(p) }
+        }
+        central.retrieveConnectedPeripherals(withServices: [BLEID.service]).forEach(add)
+        let ud = UserDefaults.standard
+        let savedID = ud.string(forKey: lastBoardKey)
+        let savedName = ud.string(forKey: lastBoardNameKey)?.lowercased()
+        let generic = [CBUUID(string: "1800"), CBUUID(string: "1801"), CBUUID(string: "180A")]
+        for p in central.retrieveConnectedPeripherals(withServices: generic) {
+            let n = (p.name ?? "").lowercased()
+            if p.identifier.uuidString == savedID || n.hasPrefix("tts") || (savedName != nil && !n.isEmpty && n == savedName) {
+                add(p)
+            }
+        }
+        return out
     }
 
     /// Dua board iOS dang giu vao danh sach; neu chi co dung 1 board thi noi luon.
@@ -171,6 +208,12 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         peripheral = nil
     }
 
+    /// Bao iOS biet board can ANCS khi noi: iOS tu chu dong ghep doi (ma hoa lien ket) va xin quyen "Chia se thong bao he thong",
+    /// khong phai cho board yeu cau. Bat mac dinh; tat duoc trong Dev mode neu gap loi ghep doi.
+    private var connectOptions: [String: Any]? {
+        DevSettings.shared.requireANCS ? [CBConnectPeripheralOptionRequiresANCS: true] : nil
+    }
+
     func connect(_ p: CBPeripheral) {
         guard let central = central else { return }
         central.stopScan()
@@ -183,7 +226,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         link = .connecting
         info = ""
         step = L("Đang nối tới board")
-        central.connect(p, options: nil)
+        central.connect(p, options: connectOptions)
         // Board da ket noi he thong: iOS co the khong goi didConnect (khong co ket noi moi) -> tu chay buoc tiep sau 0.7 giay
         if p.state == .connected {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
@@ -216,6 +259,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         actChar = nil
         artChar = nil
         evtChar = nil
+        resetFlags()
         endSession()
         link = .idle
         step = ""
@@ -245,12 +289,22 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         guard link == .connecting else { return }   // da xu ly roi (iOS bao 2 lan / tu chay buoc tiep)
         UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: lastBoardKey)
         boardName = peripheral.name ?? "TTS Dash"
+        if let n = peripheral.name, !n.isEmpty { UserDefaults.standard.set(n, forKey: lastBoardNameKey) }
         boardProto = 1
+        resetFlags()
+        ancsAuthorized = peripheral.ancsAuthorized
         AppLog.shared.add("BLE", "đã kết nối \(boardName) (\(RunState.background ? "chạy nền" : "đang mở"))")
         link = .discovering
         step = L("Khám phá dịch vụ (1/3)")
         armWatchdog(12)
         peripheral.discoverServices([BLEID.service])
+    }
+
+    /// iPhone doi quyen "Chia se thong bao he thong" cho board (iOS 13+; chi bao khi noi bang tuy chon RequiresANCS).
+    func centralManager(_ central: CBCentralManager, didUpdateANCSAuthorizationFor peripheral: CBPeripheral) {
+        guard peripheral === self.peripheral else { return }
+        ancsAuthorized = peripheral.ancsAuthorized
+        AppLog.shared.add("BLE", "iPhone \(peripheral.ancsAuthorized ? "ĐÃ cho" : "chưa cho") board nhận thông báo hệ thống")
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
@@ -263,6 +317,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard peripheral === self.peripheral else { return }
         boardProto = 1
+        resetFlags()
         AppLog.shared.add("BLE", "MẤT KẾT NỐI board (\(RunState.background ? "chạy nền" : "đang mở")): \(error?.localizedDescription ?? "không có lỗi")")
         disarmWatchdog()
         stopTimeSync()
@@ -285,7 +340,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         if wantConnected, let p = peripheral, let central = central, central.state == .poweredOn {
             link = .connecting
             step = L("Đang nối tới board")
-            central.connect(p, options: nil)   // iOS giu lenh nay cho den khi board xuat hien lai
+            central.connect(p, options: connectOptions)   // iOS giu lenh nay cho den khi board xuat hien lai
         } else if link != .scanning {
             link = .idle
             step = ""
@@ -492,6 +547,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         let b = [UInt8](d)
         boardTheme = Int(b[1])
         boardNotify = b[2] != 0
+        if b.count >= 4 { applyFlags(b[3]) }   // firmware v0.20+: byte thu 4 = co trang thai nhac / tin nhan
         if b[0] == 1 {
             if link != .ready {
                 disarmWatchdog()
@@ -508,6 +564,42 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             step = ""
             AppLog.shared.add("BLE", "board từ chối mật khẩu")
             link = .wrongPassword
+        }
+    }
+
+    // MARK: Trang thai nhac / tin nhan (firmware v0.20+)
+
+    private func applyFlags(_ raw: UInt8) {
+        let f = BoardFlags(raw: raw)
+        if !flagsKnown || f != boardFlags {
+            AppLog.shared.add("BLE", "trạng thái nhạc/tin nhắn của board: mã hóa \(f.encrypted ? "có" : "chưa"), nhạc \(f.amsReady ? "sẵn sàng" : "chưa"), tin nhắn \(f.ancsReady ? "sẵn sàng" : "chưa")" + (f.encFailed ? ", ghép đôi LỖI" : ""))
+        }
+        boardFlags = f
+        flagsKnown = true
+        if let p = peripheral { ancsAuthorized = p.ancsAuthorized }
+    }
+
+    private func resetFlags() {
+        boardFlags = BoardFlags()
+        flagsKnown = false
+        ancsAuthorized = false
+    }
+
+    /// Doc lai trang thai tu board (man hinh "Tin nhan & nhac" goi vai giay mot lan, phong khi thong bao 0x06 bi lo).
+    func refreshStatus() {
+        guard link == .ready, let p = peripheral, let c = cfgChar else { return }
+        ancsAuthorized = p.ancsAuthorized
+        p.readValue(for: c)
+    }
+
+    /// Nut "Ghep doi lai / thu noi nhac lai": board yeu cau ma hoa lai (iPhone hoi ghep doi neu da "Quen thiet bi") hoac noi lai dich vu nhac.
+    /// Chi gui khi board bao duoc co trang thai (firmware v0.20+); firmware cu khong hieu lenh nay.
+    func requestRepair() {
+        guard link == .ready, flagsKnown else { return }
+        AppLog.shared.add("BLE", "người dùng bấm ghép đôi lại / thử nối nhạc lại")
+        sendConfig(0x16, [])
+        for delay in [1.5, 4.0, 9.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.refreshStatus() }
         }
     }
 
@@ -585,6 +677,8 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             onNowPlaying?(np)
         } else if code == 0x04 && b.count >= 6 {
             onArtAck?(u32(b, 1), b[5])
+        } else if code == 0x06 && b.count >= 2 {
+            applyFlags(b[1])
         } else if code == 0x05 && b.count >= 2 {
             boardProto = Int(b[1])
             AppLog.shared.add("BLE", "board dùng giao thức bản đồ \(boardProto)" + (boardProto >= 2 ? " (gửi đường nhánh thưa, board tự dịch chuyển)" : ""))

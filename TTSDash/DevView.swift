@@ -21,6 +21,14 @@ struct DevView: View {
             }
 
             Section {
+                Toggle("Yêu cầu iPhone ghép đôi khi nối board", isOn: $dev.requireANCS)
+            } header: {
+                Text("Ghép đôi Bluetooth (nhạc, tin nhắn)")
+            } footer: {
+                Text("Bật (mặc định): app báo iOS là board cần ANCS, iOS tự ghép đôi và hỏi chia sẻ thông báo ngay khi nối. Có hiệu lực từ lần nối sau. Tắt nếu iPhone cứ hiện hộp thoại ghép đôi liên tục.")
+            }
+
+            Section {
                 TextField("IP máy tính 1, vd 192.168.1.20", text: $wifi.host)
                     .keyboardType(.numbersAndPunctuation)
                     .autocorrectionDisabled()

@@ -111,3 +111,13 @@ Bản này:
 - Lỗi CoreBluetooth được dịch ra tiếng Việt, đặc biệt "iPhone báo board đã xóa thông tin ghép đôi" (cách gỡ: Cài đặt → Bluetooth → (i) cạnh TTS Dash → Quên thiết bị này).
 - Nhật ký (nhãn `BLE`) ghi từng bước bắt tay: đặc tính tìm thấy, gửi mật khẩu, đã xác thực / bị từ chối, bước nào kẹt.
 - App gửi giờ địa phương xuống board (lệnh 0x20 trên kênh sự kiện, giống app Android) ngay khi xác thực xong và mỗi 2 phút, nên đồng hồ trên board hiện kể cả khi iPhone chưa ghép đôi / chưa cho board đọc giờ (CTS).
+
+## I. Bản 0.14.0 + firmware v0.20: màn "Tin nhắn & nhạc" thật, nhạc / tin nhắn không còn kẹt "chưa kết nối điều khiển nhạc"
+Nhạc (AMS), tin nhắn và cuộc gọi (ANCS) đi thẳng iPhone → board bằng Bluetooth, không qua app. Chúng chỉ chạy khi liên kết đã ghép đôi / mã hóa, mà trước đây
+chỉ app mới kích hoạt bước đó (khi gửi mật khẩu) nên iPhone đã ghép đôi mà app chưa gắn vào được thì board đứng im. Bản này:
+- Nút "Tin nhắn & nhạc" ở màn hình chính mở được (trước đây là ô "Sắp có"). Màn hình hiện 4 dòng trạng thái do board báo: nối board, ghép đôi Bluetooth,
+  điều khiển nhạc, tin nhắn & cuộc gọi, kèm cách sửa từng bước và nút "Ghép đôi lại / thử nối nhạc lại" (cần firmware v0.20 trở lên).
+- Khi nối board, app báo iOS là board cần ANCS (CBConnectPeripheralOptionRequiresANCS): iOS tự ghép đôi và hỏi "Chia sẻ thông báo hệ thống",
+  không phải đợi board. Tắt được trong Dev mode ("Yêu cầu iPhone ghép đôi khi nối board") nếu gặp lỗi ghép đôi.
+- Tìm board mà iOS đang giữ kết nối hệ thống chắc hơn: hỏi thêm theo dịch vụ chung (1800 / 1801 / 180A), lọc theo id đã lưu, tên đã lưu hoặc tên bắt đầu bằng "tts".
+- Nhật ký ghi lại trạng thái nhạc / tin nhắn board báo và việc iPhone cho / không cho chia sẻ thông báo.

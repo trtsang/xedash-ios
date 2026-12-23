@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 enum Route: Hashable {
-    case nav, connect, settings, dev
+    case nav, connect, settings, dev, music
 }
 
 /// Man hinh chinh: logo (bam 10 lan de mo Dev mode), trang thai ket noi, menu chuc nang.
@@ -34,7 +34,7 @@ struct HomeView: View {
                         }
                         tile("Kết nối board", "dot.radiowaves.left.and.right", .green) { path.append(.connect) }
                         tile("Cài đặt", "gearshape.fill", .gray) { path.append(.settings) }
-                        tile("Tin nhắn & nhạc", "bell.badge.fill", .orange, enabled: false, badge: "Sắp có") {}
+                        tile("Tin nhắn & nhạc", "bell.badge.fill", .orange, badge: musicBadge) { path.append(.music) }
                         if dev.unlocked {
                             tile("Dev mode", "hammer.fill", .purple) { path.append(.dev) }
                         }
@@ -53,6 +53,7 @@ struct HomeView: View {
                 case .connect: ConnectView()
                 case .settings: SettingsView()
                 case .dev: DevView()
+                case .music: MusicMessagesView()
                 }
             }
             .overlay(alignment: .top) {
@@ -150,6 +151,17 @@ struct HomeView: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled && badge != nil)
+    }
+
+    /// Dong phu duoi o "Tin nhan & nhac": nhac / tin nhan di thang iPhone -> board, app chi doc co trang thai board bao (firmware v0.20+).
+    private var musicBadge: String? {
+        if ble.link != .ready { return "Cần kết nối board" }
+        guard ble.flagsKnown else { return nil }
+        let f = ble.boardFlags
+        if f.amsReady && f.ancsReady { return "Sẵn sàng" }
+        if f.amsReady { return "Nhạc sẵn sàng" }
+        if f.encFailed { return "Ghép đôi lỗi" }
+        return "Chưa sẵn sàng"
     }
 
     private var statusColor: Color {
