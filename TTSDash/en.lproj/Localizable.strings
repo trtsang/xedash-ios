@@ -117,3 +117,14 @@
 "Tự tìm ảnh bìa nhạc cho board" = "Look up music cover art for the board";
 "Ảnh bìa nhạc" = "Music cover art";
 "iPhone không đưa ảnh bìa của app nhạc cho board được, nên app lấy tên bài và nghệ sĩ từ board, tìm ảnh trên iTunes (Apple) hoặc Deezer rồi gửi xuống. Tên bài và nghệ sĩ được gửi tới các dịch vụ đó. Cần mở app TTS Dash (chạy nền được) và có mạng; không tìm thấy thì board giữ hình vòng tròn." = "The iPhone cannot hand a music app's cover art to the board, so this app takes the song and artist from the board, finds the picture on iTunes (Apple) or Deezer and sends it down. The song and artist names are sent to those services. The TTS Dash app must be running (background is fine) and online; if nothing is found the board keeps its circle graphic.";
+"Đang nối tới board" = "Connecting to the board";
+"Khám phá dịch vụ (1/3)" = "Discovering services (1/3)";
+"Khám phá đặc tính (2/3)" = "Discovering characteristics (2/3)";
+"Xác thực (3/3)" = "Authenticating (3/3)";
+"Đọc trạng thái (3/3)" = "Reading status (3/3)";
+"Hủy và thử lại" = "Cancel and retry";
+"đã nối với iPhone, bấm để dùng" = "already linked to this iPhone, tap to use";
+"iPhone báo board đã xóa thông tin ghép đôi (vào Cài đặt → Bluetooth → (i) cạnh TTS Dash → Quên thiết bị này, rồi kết nối lại)" = "iPhone says the board removed the pairing info (go to Settings → Bluetooth → (i) next to TTS Dash → Forget This Device, then connect again)";
+"ghép đôi/mã hóa quá thời gian" = "pairing/encryption timed out";
+"board đòi ghép đôi Bluetooth trước" = "the board requires Bluetooth pairing first";
+"Kết nối bị kẹt (%@). Thử: tắt/bật Bluetooth iPhone; hoặc vào Cài đặt iPhone → Bluetooth → (i) cạnh TTS Dash → Quên thiết bị này, rồi bấm Kết nối lại." = "The connection is stuck (%@). Try turning iPhone Bluetooth off and on, or go to iPhone Settings → Bluetooth → (i) next to TTS Dash → Forget This Device, then tap Connect again.";

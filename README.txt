@@ -97,3 +97,17 @@ Bản này (cần nạp firmware v0.16 cho board; board cũ vẫn chạy bình t
 - Kết nối Wi-Fi tới máy tính giả lập vẫn dùng giao thức 1 (như cũ).
 
 Nhật ký `NEN` (30 giây một dòng) có thêm "giao thức N" và "gửi X tập đường nhánh (Y B)".
+
+## H. Bản 0.13.1: sửa lỗi "iPhone báo đã kết nối board nhưng app báo chưa kết nối"
+
+Hiện tượng: Cài đặt → Bluetooth của iPhone báo board "Đã kết nối", icon điện thoại trên board sáng, nhưng app báo "Chưa kết nối board" và đồng hồ trên board hiện `--:--`.
+
+Nguyên nhân hay gặp: iPhone (hoặc app cũ / iOS) đang giữ kết nối với board ở mức hệ thống. Board đã có kết nối thì KHÔNG quảng bá nữa, nên app cài mới (chưa nhớ board) quét mãi không thấy. App không xác thực thì board cũng chưa xin ghép đôi nên không đọc được giờ iPhone.
+
+Bản này:
+- Khi chưa nhớ board, và trong lúc quét (cứ 2 giây hỏi lại), app hỏi iOS danh sách thiết bị đang kết nối có dịch vụ TTS Dash (`retrieveConnectedPeripherals`). Chỉ có 1 board thì nối thẳng; nhiều board thì hiện trong danh sách với chữ "đã nối với iPhone, bấm để dùng".
+- Bắt tay 3 bước (khám phá dịch vụ → đặc tính → xác thực/đọc trạng thái) có đồng hồ canh gác: bước nào quá 12-20 giây không phản hồi thì ngắt và nối lại (tối đa 3 lần), rồi báo rõ kẹt ở bước nào + cách gỡ. Trước đây lỗi ở các bước này bị bỏ qua im lặng nên app đứng mãi.
+- Màn hình chính và màn hình Kết nối hiện bước đang chạy ("Khám phá dịch vụ (1/3)"...) và thông báo lỗi; thêm nút "Hủy và thử lại" (quên board đã lưu, quét lại từ đầu).
+- Lỗi CoreBluetooth được dịch ra tiếng Việt, đặc biệt "iPhone báo board đã xóa thông tin ghép đôi" (cách gỡ: Cài đặt → Bluetooth → (i) cạnh TTS Dash → Quên thiết bị này).
+- Nhật ký (nhãn `BLE`) ghi từng bước bắt tay: đặc tính tìm thấy, gửi mật khẩu, đã xác thực / bị từ chối, bước nào kẹt.
+- App gửi giờ địa phương xuống board (lệnh 0x20 trên kênh sự kiện, giống app Android) ngay khi xác thực xong và mỗi 2 phút, nên đồng hồ trên board hiện kể cả khi iPhone chưa ghép đôi / chưa cho board đọc giờ (CTS).

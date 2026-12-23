@@ -71,7 +71,9 @@ struct ConnectView: View {
         case .connecting, .discovering, .authenticating:
             ProgressView().tint(.white)
             step(text: ble.link == .authenticating ? "Đang xác thực..." : "Đang kết nối tới board...")
+            if !ble.step.isEmpty { step(text: ble.step) }
             if !ble.info.isEmpty { step(text: ble.info) }
+            Button("Hủy và thử lại") { ble.reconnect() }.foregroundStyle(.red)
         default:
             HStack(spacing: 8) {
                 ProgressView().tint(.white)
@@ -89,7 +91,11 @@ struct ConnectView: View {
                                 Image(systemName: "dot.radiowaves.left.and.right")
                                 Text(b.name).font(.headline)
                                 Spacer()
-                                Text("\(b.rssi) dBm").font(.caption)
+                                if b.viaSystem {
+                                    Text(L("đã nối với iPhone, bấm để dùng")).font(.caption)
+                                } else {
+                                    Text("\(b.rssi) dBm").font(.caption)
+                                }
                             }
                             .padding(12)
                             .frame(maxWidth: .infinity)

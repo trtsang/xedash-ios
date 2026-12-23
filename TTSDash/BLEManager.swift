@@ -5,6 +5,7 @@ enum BLEID {
     static let service = CBUUID(string: "7D5E0001-6B1C-4C1E-9A52-3F1B2F9C0A10")
     static let nav = CBUUID(string: "7D5E0002-6B1C-4C1E-9A52-3F1B2F9C0A10")
     static let config = CBUUID(string: "7D5E0003-6B1C-4C1E-9A52-3F1B2F9C0A10")
+    static let event = CBUUID(string: "7D5E0004-6B1C-4C1E-9A52-3F1B2F9C0A10")    // app -> board: su kien (gio 0x20...), dung chung voi app Android
     static let action = CBUUID(string: "7D5E0005-6B1C-4C1E-9A52-3F1B2F9C0A10")   // board -> app (notify): ten bai dang phat, ket qua nhan anh bia
     static let art = CBUUID(string: "7D5E0006-6B1C-4C1E-9A52-3F1B2F9C0A10")      // app -> board: anh bia JPEG
 }
@@ -14,6 +15,8 @@ struct FoundBoard: Identifiable {
     let name: String
     let rssi: Int
     let peripheral: CBPeripheral
+    /// iOS dang giu ket noi voi board nay (board da ket noi thi khong quang ba nua nen quet khong thay): lay tu retrieveConnectedPeripherals.
+    var viaSystem = false
 }
 
 /// Ket noi Bluetooth toi board TTS Dash: quet, ket noi, xac thuc mat khau, gui goi chi duong va cau hinh.
@@ -30,6 +33,8 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published var boardTheme = 0      // 0 toi, 1 sang
     @Published var boardNotify = true
     @Published var info = ""
+    /// Buoc ket noi dang chay (hien tren man hinh chinh / man hinh ket noi de biet dang ket o dau).
+    @Published var step = ""
 
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
@@ -37,9 +42,16 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private var cfgChar: CBCharacteristic?
     private var actChar: CBCharacteristic?
     private var artChar: CBCharacteristic?
+    private var evtChar: CBCharacteristic?
     private var wantConnected = false
     private var pendingCmd: UInt8 = 0
     private var pendingPassword: String?
+
+    /// Dong ho canh gac: moi buoc bat tay (kham pha dich vu, dac tinh, xac thuc) phai xong trong vai chuc giay, neu khong thi ngat va noi lai.
+    private var watchdog: DispatchWorkItem?
+    private var handshakeTries = 0
+    private var scanPoll: Timer?
+    private var timeTimer: Timer?
 
     private let lastBoardKey = "lastBoardID"
 
@@ -75,7 +87,9 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         if central.state == .poweredOn {
             if link == .idle { autoConnectOrScan() }
         } else {
+            stopTimers()
             link = .idle
+            step = ""
             endSession()
         }
     }
@@ -86,33 +100,114 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         guard let central = central, central.state == .poweredOn else { return }
         if let s = UserDefaults.standard.string(forKey: lastBoardKey), let id = UUID(uuidString: s),
            let p = central.retrievePeripherals(withIdentifiers: [id]).first {
+            AppLog.shared.add("BLE", "nối lại board đã lưu")
             connect(p)
-        } else {
-            startScan()
+            return
         }
+        // Chua nho board nao (vd. app vua cai moi): neu iPhone dang giu ket noi voi board (board khong quang ba nua) thi noi thang.
+        let linked = systemConnectedBoards()
+        if linked.count == 1, let p = linked.first {
+            AppLog.shared.add("BLE", "iPhone đang giữ kết nối với board (không quảng bá) → nối thẳng")
+            connect(p)
+            return
+        }
+        startScan()
     }
 
     func startScan() {
         guard let central = central, central.state == .poweredOn else { return }
+        cancelPendingConnection()
         found = []
         link = .scanning
         info = ""
-        central.scanForPeripherals(withServices: [BLEID.service], options: nil)
+        step = ""
+        disarmWatchdog()
+        adoptSystemConnected()
+        if link == .scanning {   // adoptSystemConnected co the da chuyen sang noi thang
+            central.scanForPeripherals(withServices: [BLEID.service], options: nil)
+            startScanPoll()
+        }
+    }
+
+    /// Board dang ket noi voi iPhone o muc he thong (iOS / app khac giu) KHONG quang ba nua nen scanForPeripherals khong thay.
+    /// Phai hoi iOS danh sach thiet bi dang ket noi co dich vu cua board roi noi vao.
+    private func systemConnectedBoards() -> [CBPeripheral] {
+        central?.retrieveConnectedPeripherals(withServices: [BLEID.service]) ?? []
+    }
+
+    /// Dua board iOS dang giu vao danh sach; neu chi co dung 1 board thi noi luon.
+    private func adoptSystemConnected() {
+        for p in systemConnectedBoards() {
+            let item = FoundBoard(id: p.identifier, name: p.name ?? "TTS Dash", rssi: 0, peripheral: p, viaSystem: true)
+            if let i = found.firstIndex(where: { $0.id == item.id }) {
+                found[i] = item
+            } else {
+                found.append(item)
+            }
+        }
+        if link == .scanning, found.count == 1, found[0].viaSystem {
+            AppLog.shared.add("BLE", "iPhone đang giữ kết nối với board (không quảng bá) → nối thẳng")
+            connect(found[0].peripheral)
+        }
+    }
+
+    /// Khi dang quet: cu 2 giay hoi lai xem iOS co vua giu ket noi voi board khong (board vua ket noi he thong thi het quang ba).
+    private func startScanPoll() {
+        scanPoll?.invalidate()
+        scanPoll = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] t in
+            guard let self = self, self.link == .scanning else {
+                t.invalidate()
+                return
+            }
+            self.adoptSystemConnected()
+        }
+    }
+
+    /// Bo lenh noi dang cho (board chua xuat hien) truoc khi quet / chon board khac, de lenh cu khong noi bat ngo sau do.
+    private func cancelPendingConnection() {
+        guard let p = peripheral, p.state != .connected else { return }
+        wantConnected = false
+        central?.cancelPeripheralConnection(p)
+        peripheral = nil
     }
 
     func connect(_ p: CBPeripheral) {
         guard let central = central else { return }
         central.stopScan()
+        scanPoll?.invalidate()
+        scanPoll = nil
+        if let old = peripheral, old !== p { central.cancelPeripheralConnection(old) }
         peripheral = p
         p.delegate = self
         wantConnected = true
         link = .connecting
         info = ""
+        step = L("Đang nối tới board")
         central.connect(p, options: nil)
+        // Board da ket noi he thong: iOS co the khong goi didConnect (khong co ket noi moi) -> tu chay buoc tiep sau 0.7 giay
+        if p.state == .connected {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                guard let self = self, let cur = self.peripheral, cur === p, self.link == .connecting, p.state == .connected else { return }
+                AppLog.shared.add("BLE", "iOS giữ sẵn kết nối, không báo didConnect → tự chạy bước tiếp")
+                self.centralManager(central, didConnect: p)
+            }
+        }
+    }
+
+    /// Lam lai tu dau (nut "Huy va thu lai"): quen board da luu (id cu co the khong con khop) roi quet lai, ke ca board iOS dang giu ket noi.
+    func reconnect() {
+        AppLog.shared.add("BLE", "người dùng bấm thử lại: quên board đã lưu và quét lại từ đầu")
+        disconnect(forget: true)
+        handshakeTries = 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self = self, self.link == .idle else { return }
+            self.startScan()
+        }
     }
 
     func disconnect(forget: Bool) {
         wantConnected = false
+        stopTimers()
         if forget { UserDefaults.standard.removeObject(forKey: lastBoardKey) }
         if let p = peripheral { central?.cancelPeripheralConnection(p) }
         peripheral = nil
@@ -120,8 +215,10 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         cfgChar = nil
         actChar = nil
         artChar = nil
+        evtChar = nil
         endSession()
         link = .idle
+        step = ""
         boardName = ""
     }
 
@@ -141,27 +238,39 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard peripheral === self.peripheral else {
+            central.cancelPeripheralConnection(peripheral)   // lenh noi cu cua board khac: bo
+            return
+        }
+        guard link == .connecting else { return }   // da xu ly roi (iOS bao 2 lan / tu chay buoc tiep)
         UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: lastBoardKey)
         boardName = peripheral.name ?? "TTS Dash"
         boardProto = 1
         AppLog.shared.add("BLE", "đã kết nối \(boardName) (\(RunState.background ? "chạy nền" : "đang mở"))")
         link = .discovering
+        step = L("Khám phá dịch vụ (1/3)")
+        armWatchdog(12)
         peripheral.discoverServices([BLEID.service])
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard peripheral === self.peripheral else { return }
         AppLog.shared.add("BLE", "kết nối thất bại (\(RunState.background ? "chạy nền" : "đang mở")): \(error?.localizedDescription ?? "không rõ")")
         info = Lf("Không kết nối được: %@", error?.localizedDescription ?? L("lỗi không rõ"))
-        retryIfWanted()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.retryIfWanted() }   // khong thu lien tuc
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        guard peripheral === self.peripheral else { return }
         boardProto = 1
         AppLog.shared.add("BLE", "MẤT KẾT NỐI board (\(RunState.background ? "chạy nền" : "đang mở")): \(error?.localizedDescription ?? "không có lỗi")")
+        disarmWatchdog()
+        stopTimeSync()
         navChar = nil
         cfgChar = nil
         actChar = nil
         artChar = nil
+        evtChar = nil
         endSession()
         retryIfWanted()
     }
@@ -175,33 +284,119 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private func retryIfWanted() {
         if wantConnected, let p = peripheral, let central = central, central.state == .poweredOn {
             link = .connecting
+            step = L("Đang nối tới board")
             central.connect(p, options: nil)   // iOS giu lenh nay cho den khi board xuat hien lai
         } else if link != .scanning {
             link = .idle
+            step = ""
         }
+    }
+
+    // MARK: Canh gac bat tay (kham pha dich vu -> dac tinh -> xac thuc)
+
+    private func armWatchdog(_ seconds: Double) {
+        watchdog?.cancel()
+        let step = self.step
+        let w = DispatchWorkItem { [weak self] in
+            guard let self = self, self.wantConnected, self.peripheral != nil else { return }
+            guard self.link == .discovering || self.link == .authenticating else { return }
+            self.failHandshake("quá \(Int(seconds)) giây không có phản hồi ở bước: \(step)")
+        }
+        watchdog = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: w)
+    }
+
+    private func disarmWatchdog() {
+        watchdog?.cancel()
+        watchdog = nil
+    }
+
+    private func stopTimers() {
+        disarmWatchdog()
+        scanPoll?.invalidate()
+        scanPoll = nil
+        stopTimeSync()
+    }
+
+    /// Bat tay do dang: ghi log, ngat ket noi de didDisconnect noi lai tu dau. Qua 3 lan thi dung va bao nguoi dung cach go.
+    private func failHandshake(_ why: String) {
+        disarmWatchdog()
+        guard wantConnected, let p = peripheral, let central = central else { return }
+        handshakeTries += 1
+        AppLog.shared.add("BLE", "bắt tay dở dang: \(why) (lần \(handshakeTries))")
+        if handshakeTries >= 3 {
+            let reason = why
+            disconnect(forget: false)
+            handshakeTries = 0
+            info = Lf("Kết nối bị kẹt (%@). Thử: tắt/bật Bluetooth iPhone; hoặc vào Cài đặt iPhone → Bluetooth → (i) cạnh TTS Dash → Quên thiết bị này, rồi bấm Kết nối lại.", reason)
+            return
+        }
+        info = why
+        central.cancelPeripheralConnection(p)   // didDisconnect -> retryIfWanted -> noi lai
+        armWatchdog(4)                          // neu iOS khong bao didDisconnect (ket noi do he thong giu) thi lan sau tinh la loi tiep
+    }
+
+    /// Dich loi CoreBluetooth ra tieng Viet de nguoi dung biet phai lam gi.
+    private func describe(_ e: Error) -> String {
+        let ns = e as NSError
+        if ns.domain == CBErrorDomain, let code = CBError.Code(rawValue: ns.code) {
+            switch code {
+            case .peerRemovedPairingInformation:
+                return L("iPhone báo board đã xóa thông tin ghép đôi (vào Cài đặt → Bluetooth → (i) cạnh TTS Dash → Quên thiết bị này, rồi kết nối lại)")
+            case .encryptionTimedOut:
+                return L("ghép đôi/mã hóa quá thời gian")
+            default:
+                break
+            }
+        }
+        if ns.domain == CBATTErrorDomain, let code = CBATTError.Code(rawValue: ns.code) {
+            switch code {
+            case .insufficientEncryption, .insufficientAuthentication:
+                return L("board đòi ghép đôi Bluetooth trước")
+            default:
+                break
+            }
+        }
+        return "\(e.localizedDescription) (\(ns.domain) \(ns.code))"
     }
 
     // MARK: Kham pha dich vu
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard let svc = peripheral.services?.first(where: { $0.uuid == BLEID.service }) else {
-            info = L("Thiết bị này không phải board TTS Dash.")
+        guard peripheral === self.peripheral, link == .discovering else { return }
+        if let error = error {
+            failHandshake("khám phá dịch vụ lỗi: \(describe(error))")
             return
         }
-        peripheral.discoverCharacteristics([BLEID.nav, BLEID.config, BLEID.action, BLEID.art], for: svc)
+        guard let svc = peripheral.services?.first(where: { $0.uuid == BLEID.service }) else {
+            AppLog.shared.add("BLE", "không thấy dịch vụ TTS Dash (iPhone báo \(peripheral.services?.count ?? 0) dịch vụ khác)")
+            failHandshake("thiết bị không có dịch vụ TTS Dash")
+            return
+        }
+        step = L("Khám phá đặc tính (2/3)")
+        armWatchdog(12)
+        peripheral.discoverCharacteristics([BLEID.nav, BLEID.config, BLEID.event, BLEID.action, BLEID.art], for: svc)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard peripheral === self.peripheral, link == .discovering else { return }
+        if let error = error {
+            failHandshake("khám phá đặc tính lỗi: \(describe(error))")
+            return
+        }
         for c in service.characteristics ?? [] {
             if c.uuid == BLEID.nav { navChar = c }
             if c.uuid == BLEID.config { cfgChar = c }
+            if c.uuid == BLEID.event { evtChar = c }
             if c.uuid == BLEID.action { actChar = c }
             if c.uuid == BLEID.art { artChar = c }
         }
+        AppLog.shared.add("BLE", "đặc tính: chỉ đường \(navChar != nil ? "có" : "THIẾU"), cấu hình \(cfgChar != nil ? "có" : "THIẾU"), sự kiện \(evtChar != nil ? "có" : "không"), báo bài \(actChar != nil ? "có" : "không"), ảnh bìa \(artChar != nil ? "có" : "không")")
         if navChar != nil && cfgChar != nil {
             authenticate()
         } else {
             info = L("Thiếu characteristic trên board (firmware cũ?).")
+            failHandshake("thiếu đặc tính trên board (iPhone giữ bản cũ của danh sách dịch vụ?)")
         }
     }
 
@@ -210,7 +405,10 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func authenticate() {
         guard let p = peripheral, let c = cfgChar else { return }
         link = .authenticating
+        step = L("Xác thực (3/3)")
         pendingCmd = 0x10
+        armWatchdog(20)
+        AppLog.shared.add("BLE", "gửi mật khẩu xác thực")
         p.writeValue(Data([0x10]) + Data(password.utf8), for: c, type: .withResponse)
     }
 
@@ -257,9 +455,11 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard characteristic.uuid == BLEID.config else { return }
+        guard peripheral === self.peripheral, characteristic.uuid == BLEID.config else { return }
         if let error = error {
             info = Lf("Ghi cấu hình lỗi: %@", error.localizedDescription)
+            AppLog.shared.add("BLE", "ghi cấu hình lỗi: \(describe(error))")
+            if link == .authenticating { failHandshake("gửi mật khẩu lỗi: \(describe(error))") }
             return
         }
         if pendingCmd == 0x12, let pw = pendingPassword {
@@ -267,11 +467,23 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             pendingPassword = nil
             info = L("Đã đổi mật khẩu kết nối.")
         }
+        if link == .authenticating {
+            step = L("Đọc trạng thái (3/3)")
+            armWatchdog(20)
+        }
         peripheral.readValue(for: characteristic)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard error == nil, let d = characteristic.value else { return }
+        guard peripheral === self.peripheral else { return }
+        if let error = error {
+            if characteristic.uuid == BLEID.config {
+                AppLog.shared.add("BLE", "đọc trạng thái cấu hình lỗi: \(describe(error))")
+                if link == .authenticating { failHandshake("đọc trạng thái lỗi: \(describe(error))") }
+            }
+            return
+        }
+        guard let d = characteristic.value else { return }
         if characteristic.uuid == BLEID.action {
             handleAction(d)
             return
@@ -282,12 +494,43 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         boardNotify = b[2] != 0
         if b[0] == 1 {
             if link != .ready {
+                disarmWatchdog()
+                handshakeTries = 0
                 link = .ready
+                step = ""
+                info = ""
+                AppLog.shared.add("BLE", "đã xác thực, sẵn sàng (\(boardName))")
                 subscribeAction(peripheral)
+                startTimeSync()
             }
         } else if link == .authenticating {
+            disarmWatchdog()
+            step = ""
+            AppLog.shared.add("BLE", "board từ chối mật khẩu")
             link = .wrongPassword
         }
+    }
+
+    // MARK: Gio (app gui gio dia phuong xuong board)
+
+    /// iPhone chi cho board doc gio (CTS) sau khi da ghep doi Bluetooth; app co gio ngay nen gui xuong luon de dong ho tren board hien
+    /// du chua ghep doi / chua bat chia se. Dung lenh 0x20 tren kenh su kien (giong app Android). Gui lai moi 2 phut cho chinh xac.
+    private func startTimeSync() {
+        timeTimer?.invalidate()
+        sendTime()
+        timeTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in self?.sendTime() }
+    }
+
+    private func stopTimeSync() {
+        timeTimer?.invalidate()
+        timeTimer = nil
+    }
+
+    private func sendTime() {
+        guard link == .ready, let p = peripheral, let c = evtChar else { return }
+        let t = Calendar.current.dateComponents([.hour, .minute, .second], from: Date())
+        guard let h = t.hour, let m = t.minute, let s = t.second else { return }
+        p.writeValue(Data([0x20, UInt8(h), UInt8(m), UInt8(s)]), for: c, type: .withResponse)
     }
 
     // MARK: Ten bai dang phat + anh bia (kenh ACTION va ART)

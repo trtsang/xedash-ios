@@ -170,9 +170,11 @@ struct HomeView: View {
         if dev.trial { return L("Không có board, dữ liệu chỉ ghi vào nhật ký") }
         switch ble.link {
         case .scanning: return L("Đang tìm board gần đây...")
-        case .connecting, .discovering, .authenticating: return L("Đang kết nối...")
+        case .connecting, .discovering, .authenticating:
+            let st = ble.step.isEmpty ? L("Đang kết nối...") : ble.step
+            return ble.info.isEmpty ? st : st + " · " + ble.info
         case .wrongPassword: return L("Sai mật khẩu kết nối")
-        default: return L("Bật nguồn board rồi bấm Kết nối")
+        default: return ble.info.isEmpty ? L("Bật nguồn board rồi bấm Kết nối") : ble.info
         }
     }
 
