@@ -32,6 +32,27 @@ struct BoardFlags: Equatable {
     var secStarted: Bool { raw & 0x40 != 0 }    // board da yeu cau ma hoa / ghep doi trong phien nay
 }
 
+/// Trang thai anh nen do board bao (firmware v0.26+, ACTION 0x07). known = false: chua nhan duoc (chua ket noi hoac firmware cu).
+struct WallState: Equatable {
+    var known = false
+    var supported = false      // board co vung nho "wall" (da nap day du bang USB voi bang phan vung moi)
+    var hasImage = false       // board dang luu 1 anh nen
+    var busy = false           // board dang nhan / luu anh
+    var dim = 50               // do toi 0...90 (%)
+    var maxJpeg = 126_976      // JPEG toi da (byte)
+    var bytes = 0              // dung luong anh dang luu tren board (byte)
+}
+
+/// Tien trinh gui / xoa anh nen.
+enum WallUpload: Equatable {
+    case idle
+    case sending(Double)       // 0...1: phan da giao cho Bluetooth
+    case saving                // da gui xong, board dang giai ma va luu vao flash
+    case done                  // board bao da luu va dang hien
+    case removed               // board bao da xoa anh nen
+    case failed(String)
+}
+
 /// Ket noi Bluetooth toi board TTS Dash: quet, ket noi, xac thuc mat khau, gui goi chi duong va cau hinh.
 final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     enum Link: Equatable {
@@ -63,6 +84,9 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published var flagsKnown = false
     /// iPhone da cho board nhan thong bao he thong chua (Cai dat > Bluetooth > (i) > "Chia se thong bao he thong"). Chi co nghia sau khi da ghep doi.
     @Published var ancsAuthorized = false
+    /// Anh nen man hinh board (firmware v0.26+): trang thai do board bao + tien trinh gui.
+    @Published var wall = WallState()
+    @Published var wallUpload: WallUpload = .idle
 
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
@@ -343,6 +367,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     /// Bo hang doi anh bia + bao cho bo tim anh de quen phien cu (board moi ket noi lai se bao lai bai dang phat).
     private func endSession() {
         artQueue.removeAll()
+        wallAbort(L("Mất kết nối với board."))
         onSessionEnded?()
     }
 
@@ -633,6 +658,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         ancsAuthorized = false
         notifySettingsKnown = false
         nowPlaying = nil
+        wall = WallState()
     }
 
     /// Doc lai trang thai tu board (man hinh "Tin nhan & nhac" goi vai giay mot lan, phong khi thong bao 0x06 bi lo).
@@ -730,6 +756,10 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             onArtAck?(u32(b, 1), b[5])
         } else if code == 0x06 && b.count >= 2 {
             applyFlags(b[1])
+        } else if code == 0x07 && b.count >= 12 {
+            applyWallState(b)
+        } else if code == 0x08 && b.count >= 2 {
+            applyWallResult(b[1])
         } else if code == 0x05 && b.count >= 2 {
             boardProto = Int(b[1])
             AppLog.shared.add("BLE", "board dùng giao thức bản đồ \(boardProto)" + (boardProto >= 2 ? " (gửi đường nhánh thưa, board tự dịch chuyển)" : ""))
@@ -768,15 +798,238 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         return true
     }
 
+    /// Day hang doi ghi len kenh ART: anh nen (nguoi dung vua chon, can xong som) di truoc, anh bia nhac doi gui xong anh nen moi di tiep.
     private func flushArt(_ p: CBPeripheral, _ c: CBCharacteristic) {
-        while let d = artQueue.first, p.canSendWriteWithoutResponse {
-            p.writeValue(d, for: c, type: .withoutResponse)
-            artQueue.removeFirst()
+        while p.canSendWriteWithoutResponse {
+            if let d = wallQueue.first {
+                p.writeValue(d, for: c, type: .withoutResponse)
+                wallQueue.removeFirst()
+                wallWritten(d)
+            } else if let d = artQueue.first {
+                p.writeValue(d, for: c, type: .withoutResponse)
+                artQueue.removeFirst()
+            } else {
+                break
+            }
         }
     }
 
     /// So byte toi da mot lan ghi khong phan hoi.
     var maxWrite: Int { peripheral?.maximumWriteValueLength(for: .withoutResponse) ?? 20 }
+
+    // MARK: Anh nen man hinh board (firmware v0.26+)
+    // Dung chung kenh ART voi anh bia nhac, ma lenh 0x50...0x54 (xem docs/ANH_NEN.md trong repo firmware):
+    // 0x50 [kich thuoc u32][crc32 u32][rong u16][cao u16] bat dau | 0x51 [vi tri u32][du lieu] | 0x52 [kich thuoc u32] ket thuc | 0x53 xoa | 0x54 [do toi 0..90]
+    // Board bao lai qua ACTION: 0x07 trang thai (12 byte) va 0x08 [ma ket qua].
+
+    private var wallQueue: [Data] = []
+    private var wallUploadTotal = 0       // so goi cua lan gui anh dang chay
+    private var wallUploadLeft = 0        // so goi cua lan gui do chua ghi di
+    private var wallSentData: Data?
+    private var wallWatch: DispatchWorkItem?
+    private var wallDimTimer: DispatchWorkItem?
+    private var wallDimLastSend = Date.distantPast
+    private var wallDimWriteAt = Date.distantPast
+
+    /// Gui anh nen (JPEG baseline 480x272, <= wall.maxJpeg byte). Tra ve false neu chua gui duoc (chua ket noi, board chua bao ho tro, anh qua lon, dang gui anh khac).
+    @discardableResult
+    func sendWall(jpeg: Data) -> Bool {
+        guard link == .ready, let p = peripheral, let c = artChar, wall.known, wall.supported,
+              jpeg.count > 0, jpeg.count <= wall.maxJpeg else { return false }
+        switch wallUpload {
+        case .sending, .saving: return false
+        default: break
+        }
+        let bytes = [UInt8](jpeg)
+        var begin: [UInt8] = [0x50]
+        begin += le32(UInt32(bytes.count))
+        begin += le32(Crc32.of(jpeg))
+        begin += [0xE0, 0x01, 0x10, 0x01]   // rong 480 = 0x01E0, cao 272 = 0x0110 (little-endian)
+        var q: [Data] = [Data(begin)]
+        let chunk = max(20, maxWrite) - 5
+        var off = 0
+        while off < bytes.count {
+            let n = min(chunk, bytes.count - off)
+            var f: [UInt8] = [0x51]
+            f += le32(UInt32(off))
+            f += bytes[off..<(off + n)]
+            q.append(Data(f))
+            off += n
+        }
+        var end: [UInt8] = [0x52]
+        end += le32(UInt32(bytes.count))
+        q.append(Data(end))
+        wallQueue.append(contentsOf: q)
+        wallUploadTotal = q.count
+        wallUploadLeft = q.count
+        wallSentData = jpeg
+        wallUpload = .sending(0)
+        armWallWatch(30, "gửi ảnh")
+        AppLog.shared.add("WALL", "gửi ảnh nền \(jpeg.count) byte, \(q.count) gói, mỗi gói tối đa \(chunk + 5) byte")
+        flushArt(p, c)
+        return true
+    }
+
+    /// Xoa anh nen tren board (tro ve giao dien binh thuong).
+    func removeWall() {
+        guard link == .ready, wall.known, wall.supported else { return }
+        switch wallUpload {
+        case .sending, .saving: return
+        default: break
+        }
+        wallUpload = .idle
+        AppLog.shared.add("WALL", "xóa ảnh nền")
+        queueWallCommand([0x53])
+    }
+
+    /// Dat do toi anh nen (0...90 %). Goi lien tuc khi keo thanh truot: gioi han toi da ~4 goi / giay, luon gui gia tri cuoi.
+    func setWallDim(_ pct: Int) {
+        let v = min(90, max(0, pct))
+        if wall.dim != v { wall.dim = v }
+        wallDimWriteAt = Date()
+        wallDimTimer?.cancel()
+        let wait = max(0, 0.25 - Date().timeIntervalSince(wallDimLastSend))
+        let item = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.wallDimTimer = nil
+            self.wallDimLastSend = Date()
+            self.queueWallCommand([0x54, UInt8(v)])
+        }
+        wallDimTimer = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: item)
+    }
+
+    /// Xoa thong bao ket qua cu (khi nguoi dung chon anh khac).
+    func wallClearStatus() {
+        switch wallUpload {
+        case .sending, .saving: break
+        default: wallUpload = .idle
+        }
+    }
+
+    private func queueWallCommand(_ bytes: [UInt8]) {
+        guard link == .ready, let p = peripheral, let c = artChar else { return }
+        wallQueue.append(Data(bytes))
+        flushArt(p, c)
+    }
+
+    /// Duoc goi moi khi 1 goi trong wallQueue vua duoc ghi di (chi dem cac goi cua lan gui anh: ma 0x50...0x52).
+    private func wallWritten(_ d: Data) {
+        guard wallUploadLeft > 0, let op = d.first, op >= 0x50, op <= 0x52 else { return }
+        wallUploadLeft -= 1
+        if wallUploadLeft == 0 {
+            wallUpload = .saving
+            armWallWatch(25, "board lưu ảnh")
+            AppLog.shared.add("WALL", "đã gửi hết dữ liệu, chờ board lưu")
+        } else if wallUploadTotal > 0 {
+            let frac = Double(wallUploadTotal - wallUploadLeft) / Double(wallUploadTotal)
+            if case .sending(let old) = wallUpload, frac - old >= 0.01 {
+                wallUpload = .sending(frac)
+                armWallWatch(30, "gửi ảnh")
+            }
+        }
+    }
+
+    private func armWallWatch(_ secs: Double, _ what: String) {
+        wallWatch?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.wallWatch = nil
+            switch self.wallUpload {
+            case .sending, .saving:
+                self.wallQueue.removeAll()
+                self.wallUploadLeft = 0
+                AppLog.shared.add("WALL", "quá thời gian chờ (\(what))")
+                self.wallUpload = .failed(L("Quá thời gian chờ, board không phản hồi. Hãy đưa điện thoại lại gần board rồi gửi lại."))
+            default: break
+            }
+        }
+        wallWatch = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + secs, execute: item)
+    }
+
+    /// Mat ket noi / huy: bo het hang doi anh nen. Neu dang gui thi bao loi.
+    private func wallAbort(_ why: String) {
+        wallQueue.removeAll()
+        wallUploadLeft = 0
+        wallWatch?.cancel()
+        wallWatch = nil
+        wallDimTimer?.cancel()
+        wallDimTimer = nil
+        switch wallUpload {
+        case .sending, .saving: wallUpload = .failed(why)
+        default: break
+        }
+    }
+
+    /// ACTION 0x07 [giao thuc][co: bit0 co anh, bit1 ho tro, bit2 ban][do toi][JPEG toi da u32][dung luong anh u32]
+    private func applyWallState(_ b: [UInt8]) {
+        var s = WallState()
+        s.known = true
+        s.hasImage = (b[2] & 0x01) != 0
+        s.supported = (b[2] & 0x02) != 0
+        s.busy = (b[2] & 0x04) != 0
+        s.dim = min(90, Int(b[3]))
+        s.maxJpeg = max(20_000, Int(u32(b, 4)))
+        s.bytes = Int(u32(b, 8))
+        // vua keo thanh truot: gia tri board bao co the la ban cu dang bay tren duong -> giu gia tri vua dat
+        if Date().timeIntervalSince(wallDimWriteAt) < 1.2 { s.dim = wall.dim }
+        if s != wall {
+            if !wall.known || s.hasImage != wall.hasImage || s.supported != wall.supported {
+                AppLog.shared.add("WALL", "board báo ảnh nền: \(s.supported ? "hỗ trợ" : "KHÔNG có vùng nhớ"), \(s.hasImage ? "đang có ảnh \(s.bytes) byte" : "chưa có ảnh"), độ tối \(s.dim)%")
+            }
+            wall = s
+        }
+    }
+
+    /// ACTION 0x08 [ma]: 0 da luu va dang hien, 8 da nhan dung dang luu, 9 da xoa, con lai la loi.
+    private func applyWallResult(_ code: UInt8) {
+        switch code {
+        case 8:
+            if case .sending = wallUpload { return }   // goi nay khong the den truoc khi gui xong; bo qua neu board bao som
+            if wallUpload != .saving {
+                wallUpload = .saving
+                armWallWatch(25, "board lưu ảnh")
+            }
+        case 0:
+            guard case .saving = wallUpload else { return }   // ket qua khong ai hoi: bo qua
+            wallWatch?.cancel()
+            wallWatch = nil
+            if let d = wallSentData { WallStore.save(d) }
+            wallSentData = nil
+            wallUpload = .done
+            AppLog.shared.add("WALL", "board đã lưu ảnh nền")
+        case 9:
+            wallWatch?.cancel()
+            wallWatch = nil
+            WallStore.clear()
+            wallUpload = .removed
+            AppLog.shared.add("WALL", "board đã xóa ảnh nền")
+        default:
+            wallWatch?.cancel()
+            wallWatch = nil
+            wallQueue.removeAll()
+            wallUploadLeft = 0
+            switch wallUpload {
+            case .sending, .saving:
+                wallUpload = .failed(BLEManager.wallErrorText(code))
+            default: break
+            }
+            AppLog.shared.add("WALL", "board báo lỗi \(code)")
+        }
+    }
+
+    static func wallErrorText(_ code: UInt8) -> String {
+        switch code {
+        case 1: return L("Dữ liệu bị lỗi trên đường truyền. Hãy gửi lại.")
+        case 2: return L("Board không đọc được ảnh (cần JPEG 480×272).")
+        case 4: return L("Ảnh quá lớn hoặc board hết bộ nhớ.")
+        case 5: return L("Board đang bận xử lý ảnh trước. Thử lại sau vài giây.")
+        case 6: return L("Board chưa có vùng nhớ ảnh nền: cần nạp đầy đủ firmware bằng USB.")
+        case 7: return L("Board ghi bộ nhớ flash bị lỗi.")
+        default: return Lf("Board báo lỗi %lld.", Int(code))
+        }
+    }
 
     // MARK: Gui chi duong
 

@@ -104,6 +104,9 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.segmented)
                     .disabled(!connected)
+                    NavigationLink(value: Route.wallpaper) {
+                        Label("Ảnh nền màn hình board", systemImage: "photo")
+                    }
                 }
 
                 Section {

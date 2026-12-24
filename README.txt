@@ -112,6 +112,16 @@ Bản này:
 - Nhật ký (nhãn `BLE`) ghi từng bước bắt tay: đặc tính tìm thấy, gửi mật khẩu, đã xác thực / bị từ chối, bước nào kẹt.
 - App gửi giờ địa phương xuống board (lệnh 0x20 trên kênh sự kiện, giống app Android) ngay khi xác thực xong và mỗi 2 phút, nên đồng hồ trên board hiện kể cả khi iPhone chưa ghép đôi / chưa cho board đọc giờ (CTS).
 
+## J. Bản 0.15.0 + firmware v0.26: đổi ảnh nền màn hình board từ điện thoại
+- Ô mới "Ảnh nền" ở màn hình chính (và dòng "Ảnh nền màn hình board" trong Cài đặt → Giao diện): chọn ảnh bất kỳ trong thư viện ảnh (không cần cấp quyền thư viện, dùng bộ chọn ảnh của iOS),
+  kéo / chụm để chọn khung cắt đúng tỉ lệ 480×272 của màn hình board, chỉnh độ tối, bấm "Gửi lên board làm ảnh nền".
+- App cắt ảnh theo khung, nén JPEG baseline 480×272 (hạ chất lượng dần cho tới khi ≤ ~110 KB), gửi qua Bluetooth bằng kênh ART (mã lệnh 0x50…0x54) kèm CRC-32;
+  board kiểm tra, giải mã, lưu vào vùng flash riêng (còn sau khi tắt nguồn) và vẽ phía sau các ô số liệu. Board báo lại trạng thái / kết quả qua ACTION 0x07 / 0x08.
+- Khung xem trước có dải xám cuối khung: thanh tab của board (cao 36 / 272) che phần này nên đừng đặt chi tiết quan trọng ở đó. Thanh "Độ tối" áp dụng ngay trên board
+  (ảnh được pha về màu nền của giao diện sáng / tối), nút "Xóa ảnh nền trên board" đưa board về nền đặc.
+- Cần firmware v0.26 trở lên và bảng phân vùng v0.24+ (có vùng `wall`). Board cũ hơn: ô "Ảnh nền" báo cần nạp lại; app không gửi gì.
+- Ảnh bìa nhạc và ảnh nền dùng chung kênh ART: khi đang gửi ảnh nền, ảnh bìa nhạc chờ gửi xong mới đi tiếp.
+
 ## I. Bản 0.14.0 + firmware v0.20: màn "Tin nhắn & nhạc" thật, nhạc / tin nhắn không còn kẹt "chưa kết nối điều khiển nhạc"
 Nhạc (AMS), tin nhắn và cuộc gọi (ANCS) đi thẳng iPhone → board bằng Bluetooth, không qua app. Chúng chỉ chạy khi liên kết đã ghép đôi / mã hóa, mà trước đây
 chỉ app mới kích hoạt bước đó (khi gửi mật khẩu) nên iPhone đã ghép đôi mà app chưa gắn vào được thì board đứng im. Bản này:
