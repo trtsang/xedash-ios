@@ -387,7 +387,28 @@ do {
     check(r.route.mans.map { $0.name } == ["Hồ Tùng Mậu", "hướng Cầu Vĩnh Tuy", "Võ Nguyên Giáp", "CT.01", "Nhà"], "ten \(r.route.mans.map { $0.name })")
     check(r.motorwayM == 0 && r.motorway.isEmpty, "khong co cao toc")
     check(Valhalla.answer(reply(p, m), destination: "", english: true)!.route.mans[1].name == "Cầu Vĩnh Tuy", "bien chi huong tieng Anh")
-    check(Valhalla.turn(18, angle: 20) == .keepRight && Valhalla.turn(19, angle: -90) == .left && Valhalla.turn(19, angle: 90) == .keepLeft && Valhalla.turn(17, angle: 3) == nil && Valhalla.turn(17, angle: 80) == .right && Valhalla.turn(27, angle: 90) == nil && Valhalla.turn(4, angle: 0) == nil, "duong dan")
+    check(Valhalla.turn(18, near: 20) == .keepRight && Valhalla.turn(19, near: -90) == .left && Valhalla.turn(19, near: 90) == .keepLeft && Valhalla.turn(17, near: 3) == nil && Valhalla.turn(17, near: 80) == .right && Valhalla.turn(27, near: 90) == nil && Valhalla.turn(4, near: 0) == nil, "duong dan")
+
+    // Loi "rẽ" phai khop voi cam giac cua nguoi lai
+    func first(_ q: [Vec2], type: Int, at: Int, next: Int? = nil, before: Double, after: Double) -> NavTurn? {
+        var ms: [[String: Any]] = [["type": 1, "begin_shape_index": 0], ["type": type, "begin_shape_index": at, "bearing_before": before, "bearing_after": after, "street_names": ["Đường X"]]]
+        if let n = next { ms.append(["type": 10, "begin_shape_index": n]) }
+        ms.append(["type": 4, "begin_shape_index": q.count - 1])
+        return Valhalla.answer(reply(q, ms), destination: "", english: false)!.route.mans.first { $0.name == "X" }?.type
+    }
+    // Mai Dich that: huong vao 108, vao doan noi 10 m lech trai (50), roi lai chay 100 -> "giữ trái", khong phai "rẽ trái"
+    func go(_ a: Vec2, _ deg: Double, _ d: Double) -> Vec2 { Vec2(a.x + sin(deg * .pi / 180) * d, a.y + cos(deg * .pi / 180) * d) }
+    let j0 = Vec2(0, 0), j1 = go(j0, 108, 300), j2 = go(j1, 50, 10), j3 = go(j2, 100, 500)
+    check(first([j0, j1, j2, j3], type: 15, at: 1, before: 108, after: 50) == .keepLeft, "lach sang duong song song")
+    // Nga tu rong: 35 m dau con di thang roi moi re trai 90 -> van la "rẽ trái"
+    check(first([Vec2(0, 0), Vec2(0, 300), Vec2(0, 335), Vec2(-400, 335)], type: 15, at: 1, before: 0, after: 0) == .left, "nga tu rong")
+    check(first([Vec2(0, 0), Vec2(0, 300), Vec2(400, 300)], type: 10, at: 1, before: 0, after: 90) == .right, "nga tu thuong")
+    // Hai nga re sat nhau (trai roi phai sau 14 m): giu nguyen loi may chu
+    check(first([Vec2(0, 0), Vec2(0, 300), Vec2(-14, 300), Vec2(-14, 700)], type: 15, at: 1, next: 2, before: 0, after: 270) == .left, "trai roi phai ngay")
+    // Duong dan: re phai 90 do o nga tu rong = "rẽ phải"; tach nhe roi cong dan = "giữ phải"
+    check(first([Vec2(0, 0), Vec2(0, 300), Vec2(0, 330), Vec2(400, 330)], type: 18, at: 1, before: 0, after: 80) == .right, "duong dan re gat")
+    check(first([Vec2(0, 0), Vec2(0, 300), Vec2(12, 360), Vec2(40, 430), Vec2(120, 520)], type: 20, at: 1, before: 0, after: 11) == .keepRight, "loi ra tach nhe")
+    check(Valhalla.turn(9, near: 70) == .right && Valhalla.turn(9, near: 30) == .slightRight && Valhalla.turn(16, near: -75) == .left, "chech ma cong nhieu")
 
     // Tuyen co 2400 m cao toc o giua
     let hp = [Vec2(0, 0), Vec2(0, 300), Vec2(0, 1500), Vec2(0, 2700), Vec2(200, 2700)]

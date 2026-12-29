@@ -20,9 +20,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cai XcodeGen
-        run: brew install xcodegen
-
       - name: Kiem tra logic chi duong
         continue-on-error: true
         env:
@@ -39,6 +36,15 @@ jobs:
             echo "::notice::$(tail -n 1 test.log)"
           fi
           exit $code
+
+      - name: Cai XcodeGen
+        run: |
+          # Ban dung san (may Mac Intel khong con goi brew san nen brew phai bien dich lai mat 7 phut); khong tai duoc thi moi dung brew
+          if curl -fsSL -o /tmp/xg.zip "https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip" && unzip -q /tmp/xg.zip -d /tmp/xg && /tmp/xg/xcodegen/bin/xcodegen --version; then
+            echo "/tmp/xg/xcodegen/bin" >> "$GITHUB_PATH"
+          else
+            brew install xcodegen
+          fi
 
       - name: Tao TTSDash.xcodeproj
         run: xcodegen generate

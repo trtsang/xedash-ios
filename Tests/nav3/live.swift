@@ -9,6 +9,9 @@ func liveCheck() -> Int32 {
         Trip(title: "Mai Dịch → Giải Phóng (Vành đai 3 trên cao)", a: (21.037, 105.775), b: (20.981, 105.841), banned: "Vành đai 3"),
         Trip(title: "Nhật Tân → Nội Bài (Võ Nguyên Giáp)", a: (21.10, 105.82), b: (21.21, 105.80), banned: "Võ Nguyên Giáp"),
         Trip(title: "Quận 1 → Phú Hữu (cao tốc Long Thành)", a: (10.774, 106.70), b: (10.80, 106.80), banned: "CT.29"),
+        Trip(title: "Hà Đông → Hồ Gươm", a: (20.971, 105.779), b: (21.029, 105.852), banned: "Vành đai 2"),
+        Trip(title: "Long Biên → Cầu Giấy", a: (21.045, 105.875), b: (21.036, 105.790), banned: "Vành đai 2"),
+        Trip(title: "Gò Vấp → Quận 7", a: (10.838, 106.665), b: (10.730, 106.722), banned: "CT.29"),
     ]
     var bad: Int32 = 0
     func text(_ r: Valhalla.Answer) -> String {
@@ -19,7 +22,7 @@ func liveCheck() -> Int32 {
     }
     func say(_ ok: Bool, _ t: String) { if !ok { bad += 1 }; print("LIVE \(ok ? "OK" : "SAI") \(t)") }
     syncWait {
-        for (i, t) in trips.enumerated() {
+        for (i, t) in trips.enumerated() {          // tung cau mot, cach nhau toi thieu 1 giay (Valhalla tu gian)
             let t0 = Date()
             let r = await Valhalla.bikeRoute(from: t.a, heading: nil, to: t.b, destination: "Đích", avoidToll: false, english: false, timeout: 12)
             guard case .ok(let bike) = r else { say(false, "\(t.title): \(r)"); continue }

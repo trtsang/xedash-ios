@@ -148,7 +148,7 @@ enum Valhalla {
     static func answer(_ d: Data, destination: String, english: Bool) -> Answer? {
         guard let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any], let trip = o["trip"] as? [String: Any], let legs = trip["legs"] as? [[String: Any]] else { return nil }
         var lat: [Double] = [], lon: [Double] = []
-        struct Raw { var at: Int; var type: Int; var name: String; var exit: Int; var length: Double; var motorway: Bool }
+        struct Raw { var at: Int; var type: Int; var name: String; var exit: Int; var length: Double; var motorway: Bool; var said: Double }
         var raw: [Raw] = []
         for leg in legs {
             let s = decode(leg["shape"] as? String ?? "")
@@ -162,17 +162,21 @@ enum Valhalla {
             for m in leg["maneuvers"] as? [[String: Any]] ?? [] {
                 let i = max(0, min(s.count - 1, int(m["begin_shape_index"])))
                 raw.append(Raw(at: index[i], type: int(m["type"]), name: name(m, english: english), exit: int(m["roundabout_exit_count"]),
-                               length: dbl(m["length"]) * 1000, motorway: (m["highway"] as? NSNumber)?.boolValue ?? false))
+                               length: dbl(m["length"]) * 1000, motorway: (m["highway"] as? NSNumber)?.boolValue ?? false,
+                               said: m["bearing_before"] != nil && m["bearing_after"] != nil ? Poly.turn(dbl(m["bearing_before"]), dbl(m["bearing_after"])) : 0))
             }
         }
         guard lat.count >= 2, !raw.isEmpty else { return nil }
         let f = EnuFrame(lat: lat[0], lon: lon[0])
         let p = (0..<lat.count).map { Vec2(f.x(lon[$0]), f.y(lat[$0])) }
+        var along = [0.0]
+        for i in 1..<p.count { along.append(along[i - 1] + Poly.dist(p[i - 1], p[i])) }
         var mans: [Nav3Man] = []
         for (k, m) in raw.enumerated() {
             if m.at >= p.count - 1 || (4...6).contains(m.type) { continue }
+            let next = (k + 1 < raw.count ? along[raw[k + 1].at] : along[p.count - 1]) - along[m.at]
             let bend = m.at > 0 ? TurnText.angle(p, at: m.at) : 0
-            guard let t = turn(m.type, angle: bend) else {          // khong phai cho re: chi doi ten duong
+            guard let t = turn(m.type, near: bend, far: farAngle(p, at: m.at, next: next), said: m.said) else {      // khong phai cho re: chi doi ten duong
                 if !m.name.isEmpty { mans.append(Nav3Man(index: m.at, type: NavTurn.none, name: m.name)) }
                 continue
             }
@@ -187,8 +191,6 @@ enum Valhalla {
         let end: NavTurn = raw.last?.type == 5 ? .arriveRight : (raw.last?.type == 6 ? .arriveLeft : .arrive)
         mans.append(Nav3Man(index: p.count - 1, type: end, name: destination))
         let sum = trip["summary"] as? [String: Any]
-        var along = [0.0]
-        for i in 1..<p.count { along.append(along[i - 1] + Poly.dist(p[i - 1], p[i])) }
         var r = Nav3RouteInput(lat: lat, lon: lon, steps: [], destination: destination, totalM: along[p.count - 1], timeS: dbl(sum?["time"]))
         r.mans = mans
         var out = Answer(route: r)
@@ -228,20 +230,39 @@ enum Valhalla {
     /// "QL.32", "CT.01", "AH1", "ĐT.406": ma so duong, khong phai ten.
     static func isRef(_ s: String) -> Bool { s.count <= 9 && !s.contains(" ") && s.contains { $0.isNumber } }
 
-    /// Ma maneuver cua Valhalla + goc re do tren tuyen (do, duong = phai) -> cho re. nil = di tiep, khong phai re.
-    static func turn(_ t: Int, angle a: Double) -> NavTurn? {
+    /// Huong duong 45...100 m SAU cho re so voi huong vao (do, duong = phai). nil: cho re ke tiep qua gan nen khong so duoc.
+    /// Nga tu rong thi 20-40 m dau con di thang, qua do moi thay re.
+    static func farAngle(_ p: [Vec2], at i: Int, next: Double) -> Double? {
+        guard i > 0, next > 110 else { return nil }
+        let b0 = TurnText.walk(p, from: i, dir: -1, dist: 28), b1 = TurnText.walk(p, from: i, dir: -1, dist: 4)
+        let f0 = TurnText.walk(p, from: i, dir: 1, dist: 45), f1 = TurnText.walk(p, from: i, dir: 1, dist: 100)
+        if Poly.dist(b0, b1) < 0.5 || Poly.dist(f0, f1) < 5 { return nil }
+        return Poly.turn(Poly.bearing(b0, b1), Poly.bearing(f0, f1))
+    }
+
+    /// Ma maneuver cua Valhalla + goc re (do, duong = phai) -> cho re. nil = di tiep, khong phai re.
+    /// near: goc do tren tuyen trong 28 m hai ben; far: xem farAngle; said: goc may chu bao ngay tai nut giao.
+    static func turn(_ t: Int, near a: Double, far: Double? = nil, said: Double = 0) -> NavTurn? {
+        /// May chu bao "rẽ" vi doan dau lech nhieu, nhung chi vai met roi duong lai chay thang nhu cu (lach sang duong song song / vao lan giua,
+        /// vi du nut Mai Dich: Ho Tung Mau -> Xuan Thuy bao "Turn left"): nguoi lai chi can giu ben do.
+        func jog(_ side: Double) -> Bool { far.map { a * side < 24 && $0 * side < 24 } ?? false }
+        /// Duong dan / loi ra: re that su thi bao "rẽ", chi tach nhe thi bao "giữ bên".
+        func ramp(_ side: Double) -> NavTurn {
+            if a * side >= 48 { return TurnText.fromAngle(a) }
+            if let f = far, said * side >= 48, f * side >= 48 { return side > 0 ? .right : .left }
+            return side > 0 ? .keepRight : .keepLeft
+        }
         switch t {
-        case 9: return .slightRight
-        case 10: return .right
+        case 9: return a >= 62 ? .right : .slightRight
+        case 10: return jog(1) ? .keepRight : .right
         case 11: return .sharpRight
         case 12: return .uTurnRight
         case 13: return .uTurn
         case 14: return .sharpLeft
-        case 15: return .left
-        case 16: return .slightLeft
-        // Duong dan / loi ra: re that su thi bao "rẽ", chi tach nhe thi bao "giữ bên"
-        case 18, 20: return a >= 48 ? TurnText.fromAngle(a) : .keepRight
-        case 19, 21: return a <= -48 ? TurnText.fromAngle(a) : .keepLeft
+        case 15: return jog(-1) ? .keepLeft : .left
+        case 16: return a <= -62 ? .left : .slightLeft
+        case 18, 20: return ramp(1)
+        case 19, 21: return ramp(-1)
         case 23, 37: return .keepRight
         case 24, 38: return .keepLeft
         case 26: return .roundabout
