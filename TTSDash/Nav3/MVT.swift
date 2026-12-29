@@ -82,6 +82,29 @@ enum MVT {
     }
 
     private enum Value { case str(String), num(Double) }
+    private static let layers: Set<String> = ["transportation", "water", "landcover", "park"]
+
+    /// Chi giu cac lop can ve. O giua Ha Noi 671 KB (hang nghin quan xa, so nha) con ~60 KB: do ton cho tren may, lan sau giai ma nhanh hon.
+    static func strip(_ d: Data) -> Data {
+        var out = Data()
+        d.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            let b = raw.bindMemory(to: UInt8.self)
+            var r = Reader(b: b, p: 0, end: b.count)
+            while r.p < r.end {
+                let from = r.p
+                guard let f = r.field() else { break }
+                guard f.num == 3, f.wire == 2 else { r.skip(f.wire); continue }
+                guard var l = r.block() else { break }
+                var name = ""
+                while let g = l.field() {
+                    if g.num == 1, g.wire == 2 { if let s = l.block() { name = String(decoding: s.data, as: UTF8.self) }; break }
+                    l.skip(g.wire)
+                }
+                if layers.contains(name) { out.append(contentsOf: b[from..<r.p]) }
+            }
+        }
+        return out
+    }
 
     static func decode(_ d: Data, tile: TileID) -> [TileShape] {
         var out: [TileShape] = []
@@ -112,7 +135,7 @@ enum MVT {
             case (1, 2):
                 guard let s = r.block() else { return }
                 name = String(decoding: s.data, as: UTF8.self)
-                if !["transportation", "water", "landcover", "park"].contains(name) { return }
+                if !layers.contains(name) { return }
             case (2, 2):
                 guard let s = r.block() else { return }
                 feats.append(s)
@@ -176,6 +199,7 @@ enum MVT {
             }
         }
         var code: UInt8
+        var minArea = 150.0                 // m2
         if layer == "transportation" {
             guard type == 2, let c = roadClass(cls, sub, service, ramp) else { return }
             code = c
@@ -190,6 +214,8 @@ enum MVT {
             } else {
                 guard cls == "wood" || cls == "grass" else { return }
                 code = 9
+                // Dai co giua duong, bon hoa: nhieu vo ke ma chi lam roi ban do, chi giu bai that su lon
+                minArea = ["park", "garden", "recreation_ground", "village_green", "golf_course", "wood", "forest"].contains(sub) ? 500 : 4000
             }
         }
 
@@ -227,6 +253,7 @@ enum MVT {
         }
         // Da giac: vong ngoai co dien tich duong (theo he truc y huong xuong cua MVT), vong trong (dao, lo) am. Noi lo vao vong ngoai bang mot
         // "cau" di roi ve cung duong: to theo luat chan / le thi cau tu triet tieu.
+        let side = 2446.0 * cos(tile.lonLat(0.5, 0.5).1 * .pi / 180), unit = side * side        // canh o z14 (m)
         var outer: [(Double, Double)] = []
         func done() {
             if outer.count >= 3 {
@@ -235,11 +262,15 @@ enum MVT {
             }
             outer = []
         }
+        var small = false
         for l in rings {
             let a = area(l)
-            if a > 0 || outer.isEmpty {
+            if a > 0 || (outer.isEmpty && !small) {
                 done()
-                outer = l
+                small = abs(a) * unit < minArea
+                if !small { outer = l }
+            } else if small {
+                continue                    // lo ben trong mot manh da bo
             } else if abs(a) > 0.0003, let f = outer.first, let h = l.first {       // lo > ~1700 m2 (o z14 ~2,4 km)
                 outer.append(f)
                 outer.append(contentsOf: l)

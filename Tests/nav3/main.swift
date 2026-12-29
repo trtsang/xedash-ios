@@ -52,6 +52,26 @@ do {
         ("The destination is on your right", .arriveRight, 0, ""),
         ("Arrive at the destination", .arrive, 0, ""),
         ("", .unknown, 0, ""),
+        // cau MapKit tieng Viet that ("Rẽ chếch về bên trái" chup tren may) va cac bien the
+        ("Rẽ chếch về bên trái", .slightLeft, 0, ""),
+        ("Rẽ chếch về bên phải vào Đường Láng Hạ", .slightRight, 0, "Láng Hạ"),
+        ("Rẽ ngoặt sang trái vào Ngõ 120 Trường Chinh", .left, 0, "Ngõ 120 Trường Chinh"),
+        ("Rẽ gấp về bên phải", .right, 0, ""),
+        ("Ra khỏi vòng xuyến vào Đường số 1", .slightRight, 0, "Đường số 1"),
+        ("Tại vòng xuyến, đi theo lối ra thứ tư vào Đường Láng Hoà Lạc", .roundabout, 4, "Láng Hoà Lạc"),
+        ("Nhập làn vào Đại lộ Thăng Long", .ramp, 0, "ĐL Thăng Long"),
+        ("Đi theo lối ra bên phải vào Cầu Nhật Tân", .keepRight, 0, "Cầu Nhật Tân"),
+        ("Giữ làn bên trái để tiếp tục đi trên Đường Phạm Hùng", .keepLeft, 0, "Phạm Hùng"),
+        ("Đi theo Đường trên cao Vành đai 3", .straight, 0, "Đường trên cao Vành đai 3"),
+        ("Rẽ phải, sau đó rẽ trái vào Phố Vọng", .right, 0, ""),
+        ("Quay đầu khi có thể", .uTurn, 0, ""),
+        ("Chuẩn bị đỗ xe của bạn", .unknown, 0, ""),
+        ("Prepare to park your car", .unknown, 0, ""),
+        ("Proceed to the route", .straight, 0, ""),
+        ("Merge onto I-280 N", .ramp, 0, "I-280 N"),
+        ("Take the exit on the right onto QL1A", .keepRight, 0, "QL1A"),
+        ("Điểm đến ở bên phải bạn", .arriveRight, 0, ""),
+        ("Bạn đã đến nơi", .arrive, 0, "nơi"),
     ]
     for (t, k, n, st) in cases {
         let r = TurnText.parse(t)
@@ -277,6 +297,39 @@ do {
     func drain(_ n: Double) { while let p = d.link.pull(now: n, maxWrite: 182) { if p[0] == 0x20 { d.link.onAck(kind: 4, id: p[1], status: 0, detail: 0, now: n) }; if p[0] == 0x24 { last = p } } }
     drain(0.1); d.tick(now: 2); drain(2); check(last[3] & 0x10 == 0, "moi 2 giay chua coi la mat GPS")
     d.tick(now: 5); drain(5); check(last[3] & 0x10 != 0, "mat GPS sau 5 giay"); d.fix(gps(150, 0, 9, 90, 6), now: 6); drain(6); check(last[3] & 0x10 == 0, "co lai GPS")
+}
+
+// MARK: 7. Dich vu du phong Valhalla: doc ket qua JSON, vong xuyen, ten duong, yeu cau co huong xe
+do {
+    func enc(_ v: Int) -> String { var u = v < 0 ? ~(v << 1) : v << 1, o = ""; while u >= 32 { o.unicodeScalars.append(UnicodeScalar(UInt8((32 | (u & 31)) + 63))); u >>= 5 }; o.unicodeScalars.append(UnicodeScalar(UInt8(u + 63))); return o }
+    let f = EnuFrame(lat: 21.03, lon: 105.85)
+    // len bac 300 m, vong xuyen ban kinh 15 m (di nua vong), len bac tiep 200 m, re phai 100 m
+    var p = [Vec2(0, 0), Vec2(0, 150), Vec2(0, 285)]
+    for a in stride(from: 15.0, through: 180, by: 15) { p.append(Vec2(15 * sin(a * .pi / 180), 300 - 15 * cos(a * .pi / 180))) }
+    p += [Vec2(0, 420), Vec2(0, 520), Vec2(60, 520), Vec2(100, 520)]
+    var sh = "", pa = 0, po = 0
+    for q in p { let a = Int((f.lat(q.y) * 1e6).rounded()), o = Int((f.lon(q.x) * 1e6).rounded()); sh += enc(a - pa) + enc(o - po); pa = a; po = o }
+    let m: [[String: Any]] = [
+        ["type": 1, "begin_shape_index": 0, "street_names": ["Đường Láng"], "length": 0.285],
+        ["type": 26, "begin_shape_index": 2, "length": 0.047, "roundabout_exit_count": 2],
+        ["type": 27, "begin_shape_index": 14, "street_names": ["Đường Trần Duy Hưng"], "length": 0.205],
+        ["type": 10, "begin_shape_index": 16, "street_names": ["Phố Trung Kính"], "length": 0.1],
+        ["type": 6, "begin_shape_index": 18, "length": 0],
+    ]
+    let j = try! JSONSerialization.data(withJSONObject: ["trip": ["legs": [["shape": sh, "maneuvers": m]], "summary": ["time": 77.5, "length": 0.63]]])
+    let r = Valhalla.parse(j, destination: "Nhà")!
+    check(r.lat.count == p.count && abs(f.x(r.lon.last!) - 100) < 0.2 && abs(f.y(r.lat.last!) - 520) < 0.2, "hinh dang")
+    check(r.mans.map { $0.type } == [NavTurn.none, .roundabout, NavTurn.none, .right, .arriveLeft], "\(r.mans.map { $0.type })")
+    check(r.mans.map { $0.name } == ["Láng", "Trần Duy Hưng", "Trần Duy Hưng", "Trung Kính", "Nhà"], "\(r.mans.map { $0.name })")
+    check(r.mans[1].exitNo == 2 && abs(r.mans[1].angle) < 12 && abs(r.mans[3].angle - 90) < 6 && r.timeS == 77.5, "goc \(r.mans.map { $0.angle })")
+    let d = Nav3Driver(); d.begin(lat: f.lat0, lon: f.lon0)
+    check(d.setRoute(r, here: GpsSample(lat: f.lat(-30), lon: f.lon(0), speed: 0, course: -1, accuracy: 5, time: 0), now: 0) && abs(d.route!.s[d.route!.mans[1].index] - 315) < 1, "noi vao bo dan duong \(d.route!.mans)")
+    check(Valhalla.parse(Data("{}".utf8), destination: "") == nil && Valhalla.parse(Data("<html>".utf8), destination: "") == nil && Valhalla.parse(j.prefix(200), destination: "") == nil, "du lieu hong")
+    var rng = Rng(s: 5); let raw = [UInt8](j)
+    for _ in 0..<3000 { var b = raw; for _ in 0..<3 { b[Int(rng.u() * Double(b.count))] = UInt8(32 + rng.u() * 90) }; if let z = Valhalla.parse(Data(b), destination: "x") { check(z.mans.allSatisfy { $0.index >= 0 && $0.index < z.lat.count }, "chi so ngoai tuyen"); let e = Nav3Driver(); e.begin(lat: 21, lon: 105); e.setRoute(z, here: nil, now: 0) } }
+    let q = try! JSONSerialization.jsonObject(with: Valhalla.body(from: (21, 105), heading: 359.7, to: (21.1, 105.1), avoidHighway: true, avoidToll: false, english: false)!) as! [String: Any]
+    let l0 = (q["locations"] as! [[String: Any]])[0]
+    check((l0["heading"] as! NSNumber).intValue == 0 && ((q["costing_options"] as! [String: [String: Any]])["auto"]!["use_highways"] as! NSNumber).doubleValue == 0, "yeu cau")
 }
 
 print("\(checks) kiem tra, \(fails) loi")

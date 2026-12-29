@@ -15,6 +15,8 @@ struct Nav3RouteInput {
     var steps: [TurnText.Step]
     var destination = ""
     var totalM = 0.0, timeS = 0.0
+    /// Cho re da biet san (index chi vao lat / lon). Rong thi suy ra tu steps.
+    var mans: [Nav3Man] = []
 }
 
 /// Bo nao chi duong giao thuc 3 phia dien thoai: giu tuyen, bam tuyen, quyet dinh khi nao tinh lai duong, chon o ban do can co.
@@ -96,8 +98,13 @@ final class Nav3Driver {
             for i in 1..<all.count { extra += Poly.dist(all[i - 1], all[i]) }
         }
         let full = lead.0 + pts
-        let steps = r.steps.map { TurnText.Step(index: $0.index + shift, text: $0.text, length: $0.length) }
-        var mans = TurnText.maneuvers(points: full, steps: steps, destination: r.destination, start: shift)
+        var mans: [Nav3Man]
+        if r.mans.isEmpty {
+            let steps = r.steps.map { TurnText.Step(index: $0.index + shift, text: $0.text, length: $0.length) }
+            mans = TurnText.maneuvers(points: full, steps: steps, destination: r.destination, start: shift)
+        } else {
+            mans = r.mans.map { var m = $0; m.index += shift; return m }
+        }
         if lead.1 {                                     // dau tuyen nguoc huong dang chay: bao quay dau (diem thu hai cua doan noi)
             let street = mans.first { $0.type == NavTurn.none && $0.index <= shift }?.name ?? ""
             mans.removeAll { $0.index <= shift }
@@ -252,6 +259,13 @@ final class Nav3Driver {
         guard g.speed > 2.2, g.course >= 0 else { return (g.lat, g.lon) }
         let d = min(60, g.speed * 2.4 + 6), c = g.course * .pi / 180, f = EnuFrame(lat: g.lat, lon: g.lon)
         return (f.lat(f.y(g.lat) + cos(c) * d), f.lon(f.x(g.lon) + sin(c) * d))
+    }
+
+    /// Tuyen vua tim duoc co bat xe quay dau ngay khong (dau tuyen nguoc huong dang chay).
+    static func startsBackwards(_ r: Nav3RouteInput, gps g: GpsSample) -> Bool {
+        guard r.lat.count >= 2, g.speed > 2.2, g.course >= 0 else { return false }
+        let f = EnuFrame(lat: g.lat, lon: g.lon)
+        return approach(zip(r.lat, r.lon).prefix(200).map { Vec2(f.x($1), f.y($0)) }, from: Vec2(0, 0), gps: g).1
     }
 
     // MARK: O ban do

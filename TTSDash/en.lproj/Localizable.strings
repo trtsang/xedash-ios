@@ -246,3 +246,5 @@
 "Đã tới nơi, đã tự dừng dẫn đường." = "You have arrived. Navigation stopped automatically.";
 "Bản đồ trên board: %@" = "Map on the board: %@";
 "Bản đồ trên màn hình board" = "Map on the board screen";
+"quá lâu không trả lời" = "no answer in time";
+"Tuyến lấy từ Apple Maps. Khi Apple Maps không trả lời được hoặc bắt quay đầu giữa chuyến, app hỏi thêm máy chủ chỉ đường của OpenStreetMap (gửi vị trí xe và điểm đến)." = "Routes come from Apple Maps. When Apple Maps cannot answer, or asks for a U-turn mid-trip, the app also asks the OpenStreetMap routing server (it sends the bike position and the destination).";

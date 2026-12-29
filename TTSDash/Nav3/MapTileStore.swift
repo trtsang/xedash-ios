@@ -18,9 +18,9 @@ final class MapTileStore {
     /// Dong ghi cong bat buoc cua OpenFreeMap.
     static let attribution = "OpenFreeMap © OpenMapTiles, Data from OpenStreetMap"
     private static let maxParallel = 3
-    private static let maxPrefetch = 160                    // o vector doc tuyen tai truoc cho moi chuyen (~40 MB la cung)
-    private static let maxPrefetchBytes = 40_000_000
-    private static let diskLimit = 80_000_000
+    private static let maxPrefetch = 120                    // o vector doc tuyen tai truoc cho moi chuyen (o noi thanh ~0,2-0,4 MB qua mang)
+    private static let maxPrefetchBytes = 60_000_000        // tinh theo kich thuoc da giai nen
+    private static let diskLimit = 60_000_000               // ~1000 o
     private static let maxAge = 30.0 * 86_400               // o cu hon: van dung, nhung tai lai khi co mang
     private static let keepDecoded = 6
 
@@ -323,7 +323,8 @@ final class MapTileStore {
         if ahead.first == t { ahead.removeFirst() }
         let url = tpl.replacingOccurrences(of: "{z}", with: "\(TileID.zoom)").replacingOccurrences(of: "{x}", with: "\(t.x)").replacingOccurrences(of: "{y}", with: "\(t.y)")
         fetch(url) { code, body in
-            self.q.async { self.arrived(t, code, body.flatMap(MapTileStore.gunzip)) }
+            let d = body.flatMap(MapTileStore.gunzip)
+            self.q.async { self.arrived(t, code, d) }
         }
     }
 
@@ -335,11 +336,12 @@ final class MapTileStore {
             statTiles += 1
             statBytes += d.count
             prefetchBytes += d.count
+            let slim = MVT.strip(d)
             do {
-                try d.write(to: file(t), options: .atomic)
-                onDisk[t] = (now, d.count)
+                try slim.write(to: file(t), options: .atomic)
+                onDisk[t] = (now, slim.count)
             } catch {                                       // het cho tren may: giu tam trong bo nho
-                decoded[t] = (MVT.decode(d, tile: t), useTick)
+                decoded[t] = (MVT.decode(slim, tile: t), useTick)
             }
             if onDisk[t] != nil { decoded[t] = nil }
         } else if code == 200 || code == 204 || code == 404 {

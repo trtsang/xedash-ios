@@ -82,7 +82,8 @@ final class RoutePlan {
     /// Doi chieu loi chi dan voi hinh dang tuyen (ghi nhat ky)
     let fit: String
 
-    init(route: MKRoute, destinationName: String) {
+    /// Tuyen cua Apple Maps.
+    convenience init(route: MKRoute, destinationName: String) {
         var pts: [CLLocationCoordinate2D] = []
         var stepEnd: [Int] = []        // diem cuoi cua tung buoc tren tuyen (buoc sau bat dau dung tai diem nay)
         for step in route.steps {
@@ -92,38 +93,49 @@ final class RoutePlan {
             }
             stepEnd.append(max(0, pts.count - 1))
         }
+        // Loi chi dan + hinh dang tuyen -> cho re nam o dau, loai gi, loi ra vong xuyen, ten duong (xem Nav3/TurnText.swift)
+        let f = EnuFrame(lat: pts.first?.latitude ?? 0, lon: pts.first?.longitude ?? 0)
+        let flat = pts.map { Vec2(f.x($0.longitude), f.y($0.latitude)) }
+        let placed = TurnText.place(points: flat, ends: stepEnd, texts: route.steps.map { $0.instructions }, lengths: route.steps.map { $0.distance })
+        var input = Nav3RouteInput(lat: pts.map { $0.latitude }, lon: pts.map { $0.longitude }, steps: placed.steps, destination: destinationName)
+        input.timeS = route.expectedTravelTime
+        input.mans = TurnText.maneuvers(points: flat, steps: placed.steps, destination: destinationName)
+        self.init(input: input, points: pts, polyline: route.polyline,
+                  note: "Apple Maps, lời chỉ dẫn khớp chỗ rẽ trên bản đồ \(placed.atEnd)/\(placed.total) (nếu tính ở đầu đoạn: \(placed.atStart))")
+    }
+
+    /// Tuyen cua dich vu du phong (Valhalla / OpenStreetMap).
+    convenience init(input: Nav3RouteInput, note: String) {
+        let pts = zip(input.lat, input.lon).map { CLLocationCoordinate2D(latitude: $0, longitude: $1) }
+        self.init(input: input, points: pts, polyline: MKPolyline(coordinates: pts, count: pts.count), note: note)
+    }
+
+    private init(input src: Nav3RouteInput, points pts: [CLLocationCoordinate2D], polyline line: MKPolyline, note: String) {
         coords = pts
         var cumulative = [Double](repeating: 0, count: pts.count)
         if pts.count > 1 {
-            for i in 1..<pts.count {
-                cumulative[i] = cumulative[i - 1] + Geo.distance(pts[i - 1], pts[i])
-            }
+            for i in 1..<pts.count { cumulative[i] = cumulative[i - 1] + Geo.distance(pts[i - 1], pts[i]) }
         }
         cum = cumulative
         total = cumulative.last ?? 0
-        travelTime = route.expectedTravelTime
-        polyline = route.polyline
+        travelTime = src.timeS
+        polyline = line
         let stride = max(1, pts.count / 1500)
         var disp: [CLLocationCoordinate2D] = []
         disp.reserveCapacity(pts.count / stride + 2)
         for i in Swift.stride(from: 0, to: pts.count, by: stride) { disp.append(pts[i]) }
         if let l = pts.last, let dl = disp.last, dl.latitude != l.latitude || dl.longitude != l.longitude { disp.append(l) }
         displayCoords = disp
-
-        // Loi chi dan + hinh dang tuyen -> cho re nam o dau, loai gi, loi ra vong xuyen, ten duong (xem Nav3/TurnText.swift)
-        let f = EnuFrame(lat: pts.first?.latitude ?? 0, lon: pts.first?.longitude ?? 0)
-        let flat = pts.map { Vec2(f.x($0.longitude), f.y($0.latitude)) }
-        let placed = TurnText.place(points: flat, ends: stepEnd, texts: route.steps.map { $0.instructions }, lengths: route.steps.map { $0.distance })
-        fit = "lời chỉ dẫn khớp chỗ rẽ trên bản đồ \(placed.atEnd)/\(placed.total) (nếu tính ở đầu đoạn: \(placed.atStart))"
-        input = Nav3RouteInput(lat: pts.map { $0.latitude }, lon: pts.map { $0.longitude }, steps: placed.steps,
-                               destination: destinationName, totalM: cumulative.last ?? 0, timeS: route.expectedTravelTime)
+        var r = src
+        r.totalM = cumulative.last ?? 0
+        input = r
+        fit = note
         var list: [Maneuver] = []
-        for m in TurnText.maneuvers(points: flat, steps: placed.steps, destination: destinationName) where m.type != NavTurn.none {
-            let raw = placed.steps.last { $0.index == m.index && !$0.text.isEmpty }?.text ?? ""
-            list.append(Maneuver(along: cumulative[m.index], turn: Turn(m.type, angle: Double(m.angle)), street: m.name,
-                                 kind: m.type, exitNo: m.exitNo, raw: raw))
+        for m in src.mans where m.type != NavTurn.none && m.index < pts.count {
+            let raw = src.steps.last { $0.index == m.index && !$0.text.isEmpty }?.text ?? ""
+            list.append(Maneuver(along: cumulative[m.index], turn: Turn(m.type, angle: Double(m.angle)), street: m.name, kind: m.type, exitNo: m.exitNo, raw: raw))
         }
-        if list.isEmpty { list.append(Maneuver(along: cumulative.last ?? 0, turn: .arrive, street: destinationName, kind: .arrive)) }
+        if list.isEmpty { list.append(Maneuver(along: cumulative.last ?? 0, turn: .arrive, street: src.destination, kind: .arrive)) }
         maneuvers = list
     }
 

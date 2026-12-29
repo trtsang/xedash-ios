@@ -3,5 +3,5 @@
 set -e
 cd "$(dirname "$0")/../.."
 OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT
-${SWIFTC:-swiftc} -O TTSDash/Nav3/{Nav3Wire,Nav3Route,TurnText,MVT,CellBuilder,Nav3Link,Nav3Driver}.swift Tests/nav3/main.swift -o "$OUT/t"
+${SWIFTC:-swiftc} -O TTSDash/Nav3/{Nav3Wire,Nav3Route,TurnText,MVT,CellBuilder,Nav3Link,Nav3Driver,Valhalla}.swift Tests/nav3/main.swift -o "$OUT/t"
 "$OUT/t"

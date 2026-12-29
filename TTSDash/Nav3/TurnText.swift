@@ -4,7 +4,7 @@ import Foundation
 /// Loi chi dan quyet dinh BEN nao; hinh hoc quyet dinh muc do (chech / re / ngoat) va dung thay khi khong doc duoc chu.
 enum TurnText {
     struct Parsed: Equatable {
-        enum Kind { case unknown, straight, left, right, slightLeft, slightRight, keepLeft, keepRight, uTurn, roundabout, arrive, arriveLeft, arriveRight }
+        enum Kind { case unknown, straight, left, right, slightLeft, slightRight, keepLeft, keepRight, uTurn, roundabout, ramp, arrive, arriveLeft, arriveRight }
         var kind: Kind = .unknown
         var exitNo = 0
         var street = ""
@@ -18,7 +18,11 @@ enum TurnText {
 
     static func parse(_ text: String) -> Parsed {
         var r = Parsed()
-        let raw = text.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines)
+        var raw = text.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines)
+        // "Rẽ phải, sau đó rẽ trái...": chi lay viec dau tien
+        for cut in [", sau đó ", " sau đó ", ", rồi ", ", then ", " and then "] {
+            if let k = raw.range(of: cut, options: .caseInsensitive), k.lowerBound > raw.startIndex { raw = String(raw[raw.startIndex..<k.lowerBound]) }
+        }
         if raw.isEmpty { return r }
         r.street = street(raw)
         // Chi doc huong trong phan TRUOC ten duong ("Rẽ phải vào Đường Bên Trái" van la re phai)
@@ -29,9 +33,18 @@ enum TurnText {
         func has(_ keys: String...) -> Bool { keys.contains { t.contains(" " + $0 + " ") } }
         func fullHas(_ keys: String...) -> Bool { keys.contains { full.contains(" " + $0 + " ") } }
 
+        let low = raw.lowercased()          // con dau: "đậu xe" khac "đầu xe"
+        if low.contains("đỗ xe") || low.contains("đậu xe") || low.contains("park your") {      // "Chuẩn bị đỗ xe": khong phai cho re
+            r.street = ""
+            return r
+        }
         let left = has("trai", "left"), right = has("phai", "right")
         if fullHas("diem den", "dich den", "destination", "da den", "den noi", "toi noi", "you have arrived", "arrive", "arrived", "arriving", "diem dung") {
             r.kind = fullHas("trai", "left") ? .arriveLeft : (fullHas("phai", "right") ? .arriveRight : .arrive)
+            return r
+        }
+        if has("ra khoi vong xuyen", "roi vong xuyen", "ra khoi bung binh", "ra khoi vong xoay", "exit the roundabout", "leave the roundabout", "exit the traffic circle") {
+            r.kind = .slightRight               // dang o trong vong, di ra: Viet Nam chay ben phai nen luon ra ben phai
             return r
         }
         if has("vong xuyen", "bung binh", "vong xoay", "roundabout", "rotary", "traffic circle") {
@@ -45,6 +58,10 @@ enum TurnText {
         }
         if has("giu ben", "giu lan", "di ve ben", "ben", "nhanh", "lan ben", "keep", "stay", "fork") && !has("re", "queo", "turn") && left != right {
             r.kind = left ? .keepLeft : .keepRight
+            return r
+        }
+        if has("loi ra", "duong dan", "duong nhanh", "duong doc", "exit", "ramp", "nhap", "merge") && !has("re", "queo", "ngoat", "turn") {
+            r.kind = left != right ? (left ? .keepLeft : .keepRight) : .ramp
             return r
         }
         let slight = has("chech", "hoi", "nhe", "slight", "slightly", "bear", "veer", "cheo")
@@ -85,7 +102,10 @@ enum TurnText {
         func after(_ keys: [String]) -> String? {
             var best: Range<String.Index>?
             for k in keys {
-                if let r = text.range(of: k, options: [.caseInsensitive, .backwards]), best == nil || r.upperBound > best!.upperBound { best = r }
+                if let r = text.range(of: k, options: [.caseInsensitive, .backwards]), best == nil || r.upperBound > best!.upperBound {
+                    if k == " trên ", text[r.upperBound...].lowercased().hasPrefix("cao") { continue }      // "Đường trên cao Vành đai 3" la ten duong
+                    best = r
+                }
             }
             guard let b = best else { return nil }
             let s = String(text[b.upperBound...])
@@ -99,7 +119,7 @@ enum TurnText {
         s = s.trimmingCharacters(in: CharacterSet(charactersIn: " .,;:-–\n"))
         let f = " " + fold(s) + " "
         // khong phai ten duong: "lối ra thứ hai", "bên phải", "điểm đến"...
-        for bad in [" loi ra ", " exit ", " ben phai ", " ben trai ", " diem den ", " destination ", " the left ", " the right ", " your left ", " your right ", " duong dan ", " the ramp ", " lan duong ", " vong xuyen ", " bung binh ", " vong xoay ", " roundabout ", " cua ban "] where f.contains(bad) { return "" }
+        for bad in [" loi ra ", " exit ", " ben phai ", " ben trai ", " diem den ", " destination ", " the left ", " the right ", " your left ", " your right ", " duong dan ", " the ramp ", " lan duong ", " vong xuyen ", " bung binh ", " vong xoay ", " roundabout ", " cua ban ", " the route ", " the highlighted route ", " tuyen duong ", " park your ", " lan toi ", " khi co the "] where f.contains(bad) { return "" }
         if ["left", "right", "trai", "phai", "duong", "the road", "road", "ramp"].contains(fold(s)) { return "" }
         return tidy(s)
     }
@@ -118,7 +138,7 @@ enum TurnText {
             let rest = low.dropFirst("đường ".count)
             // "Đường số 7", "Đường 3 Tháng 2", "Đường D2": giu nguyen chu Đường cho de hieu
             let first = rest.split(separator: " ").first.map(String.init) ?? ""
-            if !(first == "số" || first.contains { $0.isNumber }) { _ = strip("Đường ") }
+            if !(first == "số" || first == "trên" || first.contains { $0.isNumber }) { _ = strip("Đường ") }
         } else if low.hasPrefix("phố ") && s.count > 8 {
             _ = strip("Phố ")
         }
@@ -145,6 +165,10 @@ enum TurnText {
         case .right: return byAngle(true)
         case .slightLeft: return .slightLeft
         case .slightRight: return .slightRight
+        case .ramp:
+            // Len / xuong duong dan, nhap lan: luon bao, ben nao thi theo hinh dang tuyen
+            if abs(a) >= 48 { return fromAngle(a) }
+            return abs(a) < 5 ? nil : (a > 0 ? .keepRight : .keepLeft)
         case .straight:
             // Loi chi dan noi di thang nhung duong gap khuc ro rang: van bao re, khong thi nguoi lai chay lo
             return abs(a) < 48 ? nil : fromAngle(a)

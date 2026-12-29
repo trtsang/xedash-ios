@@ -83,7 +83,10 @@ struct SettingsView: View {
                 } header: {
                     Text("Tuyến đường")
                 } footer: {
-                    Text("Áp dụng cho lần tính đường tiếp theo (chọn lại đích hoặc dừng rồi dẫn đường lại). Nếu không có đường nào tránh được thì app dùng đường thường và báo trên màn hình. Xe máy điện thường không được đi cao tốc nên nên bật.")
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Áp dụng cho lần tính đường tiếp theo (chọn lại đích hoặc dừng rồi dẫn đường lại). Nếu không có đường nào tránh được thì app dùng đường thường và báo trên màn hình. Xe máy điện thường không được đi cao tốc nên nên bật.")
+                        Text("Tuyến lấy từ Apple Maps. Khi Apple Maps không trả lời được hoặc bắt quay đầu giữa chuyến, app hỏi thêm máy chủ chỉ đường của OpenStreetMap (gửi vị trí xe và điểm đến).")
+                    }
                 }
 
                 Section("Giao diện") {
