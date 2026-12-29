@@ -18,7 +18,9 @@ func liveCheck() -> Int32 {
         let f = EnuFrame(lat: r.route.lat[0], lon: r.route.lon[0])
         var s = [0.0]
         for i in 1..<r.route.lat.count { s.append(s[i - 1] + Poly.dist(Vec2(f.x(r.route.lon[i - 1]), f.y(r.route.lat[i - 1])), Vec2(f.x(r.route.lon[i]), f.y(r.route.lat[i])))) }
-        return "\(Int(r.route.totalM)) m, \(Int(r.route.timeS / 60)) phút, cao tốc \(Int(r.motorwayM)) m: " + r.route.mans.map { "\(Int(s[$0.index]))m \($0.type)(\($0.angle)\($0.exitNo > 0 ? ",ra \($0.exitNo)" : "")) \($0.name)" }.joined(separator: " | ")
+        let p = zip(r.route.lon, r.route.lat).map { Vec2(f.x($0), f.y($1)) }, m = r.route.mans
+        func far(_ k: Int) -> String { k + 1 < m.count ? Valhalla.farAngle(p, at: m[k].index, next: s[m[k + 1].index] - s[m[k].index]).map { "/\(Int($0))" } ?? "" : "" }
+        return "\(Int(r.route.totalM)) m, \(Int(r.route.timeS / 60)) phút, cao tốc \(Int(r.motorwayM)) m: " + m.indices.map { "\(Int(s[m[$0].index]))m \(m[$0].type)(\(m[$0].angle)\(far($0))\(m[$0].exitNo > 0 ? ",ra \(m[$0].exitNo)" : "")) \(m[$0].name)" }.joined(separator: " | ")
     }
     func say(_ ok: Bool, _ t: String) { if !ok { bad += 1 }; print("LIVE \(ok ? "OK" : "SAI") \(t)") }
     syncWait {

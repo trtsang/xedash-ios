@@ -243,24 +243,35 @@ enum Valhalla {
     /// Ma maneuver cua Valhalla + goc re (do, duong = phai) -> cho re. nil = di tiep, khong phai re.
     /// near: goc do tren tuyen trong 28 m hai ben; far: xem farAngle; said: goc may chu bao ngay tai nut giao.
     static func turn(_ t: Int, near a: Double, far: Double? = nil, said: Double = 0) -> NavTurn? {
-        /// May chu bao "rẽ" vi doan dau lech nhieu, nhung chi vai met roi duong lai chay thang nhu cu (lach sang duong song song / vao lan giua,
-        /// vi du nut Mai Dich: Ho Tung Mau -> Xuan Thuy bao "Turn left"): nguoi lai chi can giu ben do.
-        func jog(_ side: Double) -> Bool { far.map { a * side < 24 && $0 * side < 24 } ?? false }
+        func pick(_ side: Double, _ l: NavTurn, _ r: NavTurn) -> NavTurn { side > 0 ? r : l }
+        /// May chu dat ten theo vai met dau sau nut giao: chi lach mot doan ngan roi chay thang tiep cung bi goi la "rẽ" (vi du nut Mai Dich,
+        /// Ho Tung Mau -> Xuan Thuy: "Turn left" ma duong chi lech dan sang trai). Lay goc lon hon giua ngay tai nut va 45...100 m sau do de goi cho dung.
+        func turnTo(_ side: Double) -> NavTurn {
+            if a * side >= 40 { return pick(side, .left, .right) }
+            guard let f = far else { return pick(side, .left, .right) }
+            let e = max(a * side, f * side)
+            return e < 24 ? pick(side, .keepLeft, .keepRight) : (e < 50 ? pick(side, .slightLeft, .slightRight) : pick(side, .left, .right))
+        }
+        func bear(_ side: Double) -> NavTurn {
+            if a * side >= 62 { return pick(side, .left, .right) }
+            if let f = far, max(a * side, f * side) < 15 { return pick(side, .keepLeft, .keepRight) }
+            return pick(side, .slightLeft, .slightRight)
+        }
         /// Duong dan / loi ra: re that su thi bao "rẽ", chi tach nhe thi bao "giữ bên".
         func ramp(_ side: Double) -> NavTurn {
             if a * side >= 48 { return TurnText.fromAngle(a) }
-            if let f = far, said * side >= 48, f * side >= 48 { return side > 0 ? .right : .left }
-            return side > 0 ? .keepRight : .keepLeft
+            if let f = far, said * side >= 48, f * side >= 48 { return pick(side, .left, .right) }
+            return pick(side, .keepLeft, .keepRight)
         }
         switch t {
-        case 9: return a >= 62 ? .right : .slightRight
-        case 10: return jog(1) ? .keepRight : .right
+        case 9: return bear(1)
+        case 10: return turnTo(1)
         case 11: return .sharpRight
         case 12: return .uTurnRight
         case 13: return .uTurn
         case 14: return .sharpLeft
-        case 15: return jog(-1) ? .keepLeft : .left
-        case 16: return a <= -62 ? .left : .slightLeft
+        case 15: return turnTo(-1)
+        case 16: return bear(-1)
         case 18, 20: return ramp(1)
         case 19, 21: return ramp(-1)
         case 23, 37: return .keepRight

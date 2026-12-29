@@ -400,6 +400,12 @@ do {
     func go(_ a: Vec2, _ deg: Double, _ d: Double) -> Vec2 { Vec2(a.x + sin(deg * .pi / 180) * d, a.y + cos(deg * .pi / 180) * d) }
     let j0 = Vec2(0, 0), j1 = go(j0, 108, 300), j2 = go(j1, 50, 10), j3 = go(j2, 100, 500)
     check(first([j0, j1, j2, j3], type: 15, at: 1, before: 108, after: 50) == .keepLeft, "lach sang duong song song")
+    // ... con neu sau do duong lech han 32 do sang trai -> "chếch trái"
+    let j4 = go(go(j2, 100, 22), 76, 400)
+    check(first([j0, j1, j2, go(j2, 100, 22), j4], type: 15, at: 1, before: 108, after: 50) == .slightLeft, "lech dan sang trai")
+    // Len cau thang phia truoc ma may chu goi la "bear right": "giữ phải"; chech 35 do that thi van la chech
+    check(first([Vec2(0, 0), Vec2(0, 300), Vec2(3, 330), Vec2(3, 800)], type: 9, at: 1, before: 0, after: 6) == .keepRight, "chech rat it")
+    check(first([Vec2(0, 0), Vec2(0, 300), go(Vec2(0, 300), 35, 400)], type: 9, at: 1, before: 0, after: 35) == .slightRight, "chech that")
     // Nga tu rong: 35 m dau con di thang roi moi re trai 90 -> van la "rẽ trái"
     check(first([Vec2(0, 0), Vec2(0, 300), Vec2(0, 335), Vec2(-400, 335)], type: 15, at: 1, before: 0, after: 0) == .left, "nga tu rong")
     check(first([Vec2(0, 0), Vec2(0, 300), Vec2(400, 300)], type: 10, at: 1, before: 0, after: 90) == .right, "nga tu thuong")
