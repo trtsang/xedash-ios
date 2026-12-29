@@ -127,6 +127,7 @@ object NavEngine {
         if (from == null) { message.value = L("Chưa có vị trí GPS. Đợi một chút rồi thử lại."); return }
         message.value = L("Đang tính đường...")
         busyRoute.value = true
+        val bike = Prefs.avoidCarOnly
         val av = Prefs.avoidHighway
         val at = Prefs.avoidToll
         Thread {
@@ -134,14 +135,25 @@ object NavEngine {
             var result: RouteResult? = null
             var err: String? = null
             try {
-                if (av || at) {
+                if (bike) {
+                    result = OsmApi.bikeRoute(from, dest.loc, at)
+                    if (result != null && result.steps.isEmpty()) result = null
+                    note = when {
+                        result == null -> L("Không có đường nào tránh hết đoạn cấm xe máy, đang dùng đường cho ô tô. Hãy để ý biển cấm.")
+                        result.hasMotorway -> L("Đường này vẫn còn đoạn cao tốc vì không tìm được đường tránh. Hãy để ý biển cấm xe máy.")
+                        else -> ""
+                    }
+                } else if (av || at) {
                     result = OsmApi.route(from, dest.loc, av, at)
                     if (result == null || result.steps.isEmpty()) {
                         note = L("Không có đường tránh được cao tốc / trạm thu phí, đang dùng đường thường.")
                         result = null
                     }
                 }
-                if (result == null) result = OsmApi.route(from, dest.loc, false, false)
+                if (result == null) {
+                    if (bike) Thread.sleep(1100)
+                    result = OsmApi.route(from, dest.loc, bike, false)
+                }
             } catch (e: Exception) {
                 err = e.message ?: e.javaClass.simpleName
             }

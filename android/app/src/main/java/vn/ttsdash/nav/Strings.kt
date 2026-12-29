@@ -98,8 +98,11 @@ private val EN = mapOf(
     "Quét và kết nối lại" to "Scan and reconnect", "Cấp quyền Bluetooth" to "Allow Bluetooth", "Dẫn đường" to "Navigate",
     "Không bắt buộc: bạn có thể thoát app hoặc khóa màn hình, app vẫn chạy nền nhờ dịch vụ nền (có thông báo trên thanh trạng thái), nhận GPS và gửi chỉ dẫn tới board." to
         "Optional: you can leave the app or lock the screen; it keeps running through a background service (with a status-bar notification), reads GPS and sends guidance to the board.",
-    "Áp dụng cho lần tính đường tiếp theo (chọn lại đích hoặc dừng rồi dẫn đường lại). Valhalla chỉ ưu tiên tránh chứ không bắt buộc. Xe máy điện thường không được đi cao tốc nên nên bật." to
-        "Applies to the next route calculation (pick the destination again, or stop and restart navigation). The router only prefers avoiding, it does not guarantee it. Electric scooters are usually not allowed on highways, so turn it on.",
+    "Tránh đường cấm xe máy: tính đường theo xe máy thay vì ô tô, không đi cao tốc, đường trên cao và những đường chỉ dành cho ô tô. Đường nào bản đồ chưa ghi cấm thì app không biết, nên vẫn phải để ý biển báo. Áp dụng cho lần tính đường tiếp theo (chọn lại đích hoặc dừng rồi dẫn đường lại)." to
+        "Avoid roads closed to motorbikes: routes are planned for a motorbike instead of a car, keeping off highways, elevated roads and car-only roads. The app cannot know about roads the map has not marked as closed, so keep watching the signs. Applies to the next route calculation (pick the destination again, or stop and restart navigation).",
+    "Tránh đường cấm xe máy" to "Avoid roads closed to motorbikes",
+    "Không có đường nào tránh hết đoạn cấm xe máy, đang dùng đường cho ô tô. Hãy để ý biển cấm." to "No route avoids every road closed to motorbikes; using the car route. Watch for no-entry signs.",
+    "Đường này vẫn còn đoạn cao tốc vì không tìm được đường tránh. Hãy để ý biển cấm xe máy." to "This route still has a highway section because no way around it was found. Watch for no-motorbike signs.",
     "Mặc định 0000. Nếu sửa ô cuối cùng thì lần kết nối sau app dùng mật khẩu đó. Hãy đổi mật khẩu mặc định." to
         "Default is 0000. If you edit the last field, the app uses that password on the next connection. Please change the default password.",
     "Board hiện pop-up tin nhắn (SMS, Messenger, Zalo, Telegram, WhatsApp, Viber…) và cuộc gọi đến có nút Nghe / Từ chối, đồng thời điều khiển nhạc đang phát. App cần quyền đọc thông báo. Android 13 trở lên: nếu hệ thống chặn, vào Cài đặt > Ứng dụng > TTS Dash > ⋮ > Cho phép cài đặt bị hạn chế, rồi cấp lại quyền." to

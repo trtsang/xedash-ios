@@ -13,7 +13,8 @@ import kotlin.math.PI
 /** Mot buoc chi duong lay tu Routes API. */
 class StepInfo(val points: List<LL>, val instruction: String, val maneuver: String, val street: String = "")
 
-class RouteResult(val steps: List<StepInfo>, val distanceM: Double, val durationS: Double)
+/** motorway: diem lay mau doc cac doan cao toc cua tuyen (de bat may chu tranh ra o lan hoi sau); hasMotorway: tuyen co cao toc. */
+class RouteResult(val steps: List<StepInfo>, val distanceM: Double, val durationS: Double, val hasMotorway: Boolean = false, val motorway: List<LL> = emptyList())
 
 class Maneuver(val along: Double, val turn: Turn, val street: String, val raw: String = "")
 

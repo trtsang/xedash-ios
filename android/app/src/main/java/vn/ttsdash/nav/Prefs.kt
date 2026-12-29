@@ -57,6 +57,11 @@ object Prefs {
         get() = sp.getString("lastBoard", "") ?: ""
         set(v) { sp.edit().putString("lastBoard", v).apply() }
 
+    /** Tranh duong cam xe may: tinh duong theo xe may thay vi o to (mac dinh bat). */
+    var avoidCarOnly: Boolean
+        get() = sp.getBoolean("avoidCarOnly", true)
+        set(v) { sp.edit().putBoolean("avoidCarOnly", v).apply() }
+
     var avoidHighway: Boolean
         get() = sp.getBoolean("avoidHighway", false)
         set(v) { sp.edit().putBoolean("avoidHighway", v).apply() }

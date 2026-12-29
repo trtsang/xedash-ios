@@ -710,6 +710,7 @@ fun SettingsScreen(back: () -> Unit) {
     var newName by remember { mutableStateOf("") }
     var newPw by remember { mutableStateOf("") }
     var savedPw by remember { mutableStateOf(Prefs.boardPassword) }
+    var avoidC by remember { mutableStateOf(Prefs.avoidCarOnly) }
     var avoidH by remember { mutableStateOf(Prefs.avoidHighway) }
     var avoidT by remember { mutableStateOf(Prefs.avoidToll) }
     var keep by remember { mutableStateOf(Prefs.keepAwake) }
@@ -775,10 +776,14 @@ fun SettingsScreen(back: () -> Unit) {
 
             FormSection(
                 L("Tuyến đường"),
-                L("Áp dụng cho lần tính đường tiếp theo (chọn lại đích hoặc dừng rồi dẫn đường lại). Valhalla chỉ ưu tiên tránh chứ không bắt buộc. Xe máy điện thường không được đi cao tốc nên nên bật."),
+                L("Tránh đường cấm xe máy: tính đường theo xe máy thay vì ô tô, không đi cao tốc, đường trên cao và những đường chỉ dành cho ô tô. Đường nào bản đồ chưa ghi cấm thì app không biết, nên vẫn phải để ý biển báo. Áp dụng cho lần tính đường tiếp theo (chọn lại đích hoặc dừng rồi dẫn đường lại)."),
             ) {
-                ToggleRow(L("Tránh đường cao tốc"), avoidH) { avoidH = it; Prefs.avoidHighway = it }
+                ToggleRow(L("Tránh đường cấm xe máy"), avoidC) { avoidC = it; Prefs.avoidCarOnly = it }
                 FormDivider()
+                if (!avoidC) {      // duong cho xe may thi khong bao gio vao cao toc
+                    ToggleRow(L("Tránh đường cao tốc"), avoidH) { avoidH = it; Prefs.avoidHighway = it }
+                    FormDivider()
+                }
                 ToggleRow(L("Tránh trạm thu phí"), avoidT) { avoidT = it; Prefs.avoidToll = it }
             }
 
