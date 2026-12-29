@@ -24,16 +24,22 @@ func liveCheck() -> Int32 {
     }
     func say(_ ok: Bool, _ t: String) { if !ok { bad += 1 }; print("LIVE \(ok ? "OK" : "SAI") \(t)") }
     syncWait {
-        // Dang chay ma lo cho re: gui kem huong xe thi tuyen moi khong duoc bat quay dau ngay (duong hai chieu Khuong Dinh, Ha Noi)
-        var back: [String] = [], ok = true
-        for h in [0.0, 90, 180, 270] {
-            let at = (lat: 20.990, lon: 105.8155)
-            guard case .ok(let r) = await Valhalla.bikeRoute(from: at, heading: h, to: (21.029, 105.852), destination: "Đích", avoidToll: false, english: false, timeout: 12) else { back.append("\(Int(h))°: không trả lời"); ok = false; continue }
-            let b = Nav3Driver.startsBackwards(r.route, gps: GpsSample(lat: at.lat, lon: at.lon, speed: 9, course: h, accuracy: 5, time: 0))
-            if b { ok = false }
-            back.append("\(Int(h))°: \(b ? "QUAY ĐẦU" : "đi tiếp"), \(Int(r.route.totalM)) m")
-        }
-        say(ok, "Lỡ chỗ rẽ, gửi kèm hướng xe: " + back.joined(separator: " | "))
+        // Dang chay ma lo cho re: gui kem huong xe thi tuyen moi khong duoc bat quay dau ngay. Duong hai chieu o Khuong Dinh (Ha Noi): lay chieu tuyen
+        // tu nhien di ra, roi hoi lai nhu xe dang chay dung chieu do va dang chay nguoc lai.
+        let at = (lat: 20.990, lon: 105.8155), to = (lat: 21.029, lon: 105.852)
+        func ask(_ h: Double?) async -> Nav3RouteInput? { if case .ok(let r) = await Valhalla.bikeRoute(from: at, heading: h, to: to, destination: "Đích", avoidToll: false, english: false, timeout: 12) { return r.route }; return nil }
+        if let r0 = await ask(nil) {
+            let f = EnuFrame(lat: r0.lat[0], lon: r0.lon[0]), p = zip(r0.lon, r0.lat).map { Vec2(f.x($0), f.y($1)) }
+            let street = Poly.bearing(TurnText.walk(p, from: 0, dir: 1, dist: 3), TurnText.walk(p, from: 0, dir: 1, dist: 25))
+            var ok = true, out = ["không gửi hướng: ra hướng \(Int(street))°, \(Int(r0.totalM)) m"]
+            for h in [street, (street + 180).truncatingRemainder(dividingBy: 360)] {
+                guard let r = await ask(h) else { ok = false; out.append("\(Int(h))°: không trả lời"); continue }
+                let b = Nav3Driver.startsBackwards(r, gps: GpsSample(lat: at.lat, lon: at.lon, speed: 9, course: h, accuracy: 5, time: 0))
+                if b { ok = false }
+                out.append("xe chạy \(Int(h))°: \(b ? "QUAY ĐẦU" : "đi tiếp"), \(Int(r.totalM)) m")
+            }
+            say(ok, "Lỡ chỗ rẽ, gửi kèm hướng xe: " + out.joined(separator: " | "))
+        } else { say(false, "Lỡ chỗ rẽ: không trả lời") }
         for (i, t) in trips.enumerated() {          // tung cau mot, cach nhau toi thieu 1 giay (Valhalla tu gian)
             let t0 = Date()
             let r = await Valhalla.bikeRoute(from: t.a, heading: nil, to: t.b, destination: "Đích", avoidToll: false, english: false, timeout: 12)
