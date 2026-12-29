@@ -25,10 +25,13 @@ jobs:
 
       - name: Kiem tra logic chi duong
         continue-on-error: true
+        env:
+          LIVE: ${{ matrix.os == 'macos-15-intel' && 'live.log' || '' }}      # hoi may chu chi duong that, chi mot may lam
         run: |
           set +e
           bash Tests/nav3/run.sh > test.log 2>&1
           code=$?
+          [ -f live.log ] && grep "^LIVE" live.log | head -9 | while IFS= read -r line; do echo "::notice::$line"; done
           tail -n 40 test.log
           if [ $code -ne 0 ]; then
             grep -E "SAI|error:" test.log | head -20 | while IFS= read -r line; do echo "::error::KIEM TRA ${line:0:360}"; done

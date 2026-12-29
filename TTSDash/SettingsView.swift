@@ -6,6 +6,7 @@ struct SettingsView: View {
     @AppStorage("appTheme") private var appTheme = 0
     @AppStorage("appLang") private var appLang = "vi"
     @AppStorage("boardPassword") private var savedPassword = "0000"
+    @AppStorage("avoidCarOnly") private var avoidCarOnly = true
     @AppStorage("avoidHighway") private var avoidHighway = false
     @AppStorage("avoidToll") private var avoidToll = false
     @AppStorage("artLookup") private var artLookup = true
@@ -78,14 +79,19 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Toggle("Tránh đường cao tốc", isOn: $avoidHighway)
+                    Toggle("Tránh đường cấm xe máy", isOn: $avoidCarOnly)
+                    Toggle("Tránh đường cao tốc", isOn: avoidCarOnly ? .constant(true) : $avoidHighway)
+                        .disabled(avoidCarOnly)      // duong cho xe may thi khong bao gio vao cao toc
                     Toggle("Tránh trạm thu phí", isOn: $avoidToll)
                 } header: {
                     Text("Tuyến đường")
                 } footer: {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Áp dụng cho lần tính đường tiếp theo (chọn lại đích hoặc dừng rồi dẫn đường lại). Nếu không có đường nào tránh được thì app dùng đường thường và báo trên màn hình. Xe máy điện thường không được đi cao tốc nên nên bật.")
-                        Text("Tuyến lấy từ Apple Maps. Khi Apple Maps không trả lời được hoặc bắt quay đầu giữa chuyến, app hỏi thêm máy chủ chỉ đường của OpenStreetMap (gửi vị trí xe và điểm đến).")
+                        Text("Tránh đường cấm xe máy: tính đường theo xe máy thay vì ô tô, không đi cao tốc, đường trên cao và những đường chỉ dành cho ô tô. Đường nào bản đồ chưa ghi cấm thì app không biết, nên vẫn phải để ý biển báo.")
+                        Text(avoidCarOnly
+                             ? L("Tuyến lấy từ máy chủ chỉ đường của OpenStreetMap (gửi vị trí xe và điểm đến). Khi máy chủ không trả lời, app tạm dùng Apple Maps, báo trên màn hình và tự hỏi lại lúc đang chạy.")
+                             : L("Tuyến lấy từ Apple Maps. Khi Apple Maps không trả lời được hoặc bắt quay đầu giữa chuyến, app hỏi thêm máy chủ chỉ đường của OpenStreetMap (gửi vị trí xe và điểm đến)."))
+                        Text("Áp dụng cho lần tính đường tiếp theo (chọn lại đích hoặc dừng rồi dẫn đường lại). Nếu không có đường nào tránh được thì app dùng đường thường và báo trên màn hình.")
                     }
                 }
 

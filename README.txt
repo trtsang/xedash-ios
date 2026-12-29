@@ -142,3 +142,12 @@ chỉ app mới kích hoạt bước đó (khi gửi mật khẩu) nên iPhone �
 - Tới nơi 45 giây thì tự dừng dẫn đường (GPS không chạy ngầm).
 - Dev mode: chỉnh "Bù trễ GPS" (mặc định 0,25 giây).
 - Kiểm tra logic không cần Mac: `bash Tests/nav3/run.sh` (đặt `SWIFTC=` nếu swiftc không nằm trong PATH).
+
+## Bản 0.17.0: tránh đường cấm xe máy
+
+- Cài đặt → Tuyến đường → **Tránh đường cấm xe máy** (mặc định BẬT). Tuyến tính theo XE MÁY trên dữ liệu OpenStreetMap (Valhalla, kiểu tính `motorcycle`): không đi đường trên cao, làn / đường chỉ dành cho ô tô, cao tốc. Trước đó tuyến là của Apple Maps, mà MapKit chỉ tính đường cho ô tô nên không tránh được loại đường này.
+- Đường cao tốc chưa ghi biển cấm xe máy trên bản đồ thì máy chủ vẫn cho đi, nên app tự xem lại: tuyến còn đoạn cao tốc thì hỏi lại và bắt tránh các điểm trên đoạn đó (`exclude_locations`, tối đa 3 lần hỏi).
+- Apple Maps được hỏi cùng lúc làm phương án dự phòng. Máy chủ OpenStreetMap không trả lời thì đi tạm đường của Apple Maps (có báo trên màn hình), đang chạy thì 25 giây hỏi lại một lần (tối đa 8 lần), được thì tự đổi sang.
+- Máy chủ là máy công cộng của FOSSGIS: tối đa 1 câu hỏi mỗi giây (app tự giãn), chỉ hợp dùng cá nhân. Đưa app cho nhiều người dùng thì phải có máy chủ riêng.
+- Đường nào trên OpenStreetMap chưa ghi `motorcycle=no` thì app không biết là cấm.
+- Kiểm tra: `Tests/nav3` (1008 mục); `Tests/nav3/live.swift` hỏi máy chủ thật với 4 tuyến ở Hà Nội / TP.HCM mà ô tô bị đưa lên đường cấm xe máy.

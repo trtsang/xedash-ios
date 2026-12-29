@@ -81,6 +81,9 @@ final class RoutePlan {
     let input: Nav3RouteInput
     /// Doi chieu loi chi dan voi hinh dang tuyen (ghi nhat ky)
     let fit: String
+    /// Tuyen lay tu dau: Apple Maps (tinh cho o to), OpenStreetMap tinh cho xe may / cho o to.
+    enum Source { case apple, bike, osmCar }
+    let source: Source
 
     /// Tuyen cua Apple Maps.
     convenience init(route: MKRoute, destinationName: String) {
@@ -101,17 +104,18 @@ final class RoutePlan {
         input.timeS = route.expectedTravelTime
         input.mans = TurnText.maneuvers(points: flat, steps: placed.steps, destination: destinationName)
         self.init(input: input, points: pts, polyline: route.polyline,
-                  note: "Apple Maps, lời chỉ dẫn khớp chỗ rẽ trên bản đồ \(placed.atEnd)/\(placed.total) (nếu tính ở đầu đoạn: \(placed.atStart))")
+                  note: "Apple Maps, lời chỉ dẫn khớp chỗ rẽ trên bản đồ \(placed.atEnd)/\(placed.total) (nếu tính ở đầu đoạn: \(placed.atStart))", source: .apple)
     }
 
-    /// Tuyen cua dich vu du phong (Valhalla / OpenStreetMap).
-    convenience init(input: Nav3RouteInput, note: String) {
+    /// Tuyen cua Valhalla (du lieu OpenStreetMap).
+    convenience init(input: Nav3RouteInput, note: String, source: Source) {
         let pts = zip(input.lat, input.lon).map { CLLocationCoordinate2D(latitude: $0, longitude: $1) }
-        self.init(input: input, points: pts, polyline: MKPolyline(coordinates: pts, count: pts.count), note: note)
+        self.init(input: input, points: pts, polyline: MKPolyline(coordinates: pts, count: pts.count), note: note, source: source)
     }
 
-    private init(input src: Nav3RouteInput, points pts: [CLLocationCoordinate2D], polyline line: MKPolyline, note: String) {
+    private init(input src: Nav3RouteInput, points pts: [CLLocationCoordinate2D], polyline line: MKPolyline, note: String, source from: Source) {
         coords = pts
+        source = from
         var cumulative = [Double](repeating: 0, count: pts.count)
         if pts.count > 1 {
             for i in 1..<pts.count { cumulative[i] = cumulative[i - 1] + Geo.distance(pts[i - 1], pts[i]) }

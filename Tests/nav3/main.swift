@@ -1,6 +1,8 @@
 // Kiem tra logic chi duong (thu muc TTSDash/Nav3) khong can may anh / Xcode: bash Tests/nav3/run.sh
 import Foundation
 
+if CommandLine.arguments.contains("--live") { exit(liveCheck()) }      // hoi may chu that, xem live.swift
+
 var fails = 0, checks = 0
 func check(_ ok: Bool, _ what: @autoclosure () -> String, line: Int = #line) {
     checks += 1
@@ -352,9 +354,76 @@ do {
     check(Valhalla.parse(Data("{}".utf8), destination: "") == nil && Valhalla.parse(Data("<html>".utf8), destination: "") == nil && Valhalla.parse(j.prefix(200), destination: "") == nil, "du lieu hong")
     var rng = Rng(s: 5); let raw = [UInt8](j)
     for _ in 0..<3000 { var b = raw; for _ in 0..<3 { b[Int(rng.u() * Double(b.count))] = UInt8(32 + rng.u() * 90) }; if let z = Valhalla.parse(Data(b), destination: "x") { check(z.mans.allSatisfy { $0.index >= 0 && $0.index < z.lat.count }, "chi so ngoai tuyen"); let e = Nav3Driver(); e.begin(lat: 21, lon: 105); e.setRoute(z, here: nil, now: 0) } }
-    let q = try! JSONSerialization.jsonObject(with: Valhalla.body(from: (21, 105), heading: 359.7, to: (21.1, 105.1), avoidHighway: true, avoidToll: false, english: false)!) as! [String: Any]
+    func obj(_ d: Data?) -> [String: Any] { (try! JSONSerialization.jsonObject(with: d!)) as! [String: Any] }
+    let q = obj(Valhalla.body(from: (21, 105), heading: 359.7, to: (21.1, 105.1), vehicle: .car, avoidHighway: true, avoidToll: false, english: false))
     let l0 = (q["locations"] as! [[String: Any]])[0]
-    check((l0["heading"] as! NSNumber).intValue == 0 && ((q["costing_options"] as! [String: [String: Any]])["auto"]!["use_highways"] as! NSNumber).doubleValue == 0, "yeu cau")
+    check((l0["heading"] as! NSNumber).intValue == 0 && ((q["costing_options"] as! [String: [String: Any]])["auto"]!["use_highways"] as! NSNumber).doubleValue == 0 && q["exclude_locations"] == nil, "yeu cau o to")
+    // Xe may: kieu tinh motorcycle, KHONG phat quoc lo (use_highways), diem can tranh duoc gui kem
+    let k = obj(Valhalla.body(from: (21, 105), heading: nil, to: (21.1, 105.1), vehicle: .bike, avoidHighway: true, avoidToll: true, exclude: [(21.05, 105.05)], english: false))
+    let ko = (k["costing_options"] as! [String: [String: Any]])["motorcycle"]!
+    check(k["costing"] as? String == "motorcycle" && ko["use_highways"] == nil && (ko["use_tolls"] as! NSNumber).doubleValue == 0 && (ko["top_speed"] as! NSNumber).intValue == 70, "yeu cau xe may \(k)")
+    check(((k["exclude_locations"] as! [[String: Any]])[0]["lat"] as! NSNumber).doubleValue == 21.05 && (k["locations"] as! [[String: Any]])[0]["heading"] == nil, "diem can tranh")
+}
+
+// MARK: 8. Duong cho xe may: ten duong, bien chi huong, duong dan re gat, cao toc phai tranh, loi may chu
+func syncWait(_ f: @escaping () async -> Void) { let g = DispatchSemaphore(value: 0); Task.detached { await f(); g.signal() }; g.wait() }
+do {
+    func enc(_ v: Int) -> String { var u = v < 0 ? ~(v << 1) : v << 1, o = ""; while u >= 32 { o.unicodeScalars.append(UnicodeScalar(UInt8((32 | (u & 31)) + 63))); u >>= 5 }; o.unicodeScalars.append(UnicodeScalar(UInt8(u + 63))); return o }
+    let f = EnuFrame(lat: 21.0, lon: 105.82)
+    func shape(_ p: [Vec2]) -> String { var sh = "", pa = 0, po = 0; for q in p { let a = Int((f.lat(q.y) * 1e6).rounded()), o = Int((f.lon(q.x) * 1e6).rounded()); sh += enc(a - pa) + enc(o - po); pa = a; po = o }; return sh }
+    func reply(_ p: [Vec2], _ m: [[String: Any]], highway: Bool = false) -> Data { try! JSONSerialization.data(withJSONObject: ["trip": ["legs": [["shape": shape(p), "maneuvers": m]], "summary": ["time": 100, "has_highway": highway]]]) }
+    // len bac 200, duong dan ben phai re gat 90 do, 300 m dong, duong dan tach nhe ben phai, thang tiep
+    let p = [Vec2(0, 0), Vec2(0, 100), Vec2(0, 200), Vec2(60, 200), Vec2(300, 200), Vec2(340, 188), Vec2(420, 160), Vec2(700, 160)]
+    let text: ([String]) -> [[String: Any]] = { $0.map { ["text": $0] } }
+    let m: [[String: Any]] = [
+        ["type": 1, "begin_shape_index": 0, "street_names": ["QL.32", "Đường Hồ Tùng Mậu"], "length": 0.2],
+        ["type": 18, "begin_shape_index": 2, "length": 0.3, "sign": ["exit_toward_elements": text(["Cầu Vĩnh Tuy", "Ngã Tư Vọng"])]],
+        ["type": 20, "begin_shape_index": 4, "length": 0.12, "street_names": ["ĐT.406"], "begin_street_names": ["Đường Võ Nguyên Giáp"]],
+        ["type": 8, "begin_shape_index": 6, "length": 0.28, "street_names": ["CT.01", "AH1"]],
+        ["type": 4, "begin_shape_index": 7, "length": 0],
+    ]
+    let r = Valhalla.answer(reply(p, m), destination: "Nhà", english: false)!
+    check(r.route.mans.map { $0.type } == [NavTurn.none, .right, .keepRight, NavTurn.none, .arrive], "loai \(r.route.mans.map { $0.type })")
+    check(r.route.mans.map { $0.name } == ["Hồ Tùng Mậu", "hướng Cầu Vĩnh Tuy", "Võ Nguyên Giáp", "CT.01", "Nhà"], "ten \(r.route.mans.map { $0.name })")
+    check(r.motorwayM == 0 && r.motorway.isEmpty, "khong co cao toc")
+    check(Valhalla.answer(reply(p, m), destination: "", english: true)!.route.mans[1].name == "Cầu Vĩnh Tuy", "bien chi huong tieng Anh")
+    check(Valhalla.turn(18, angle: 20) == .keepRight && Valhalla.turn(19, angle: -90) == .left && Valhalla.turn(19, angle: 90) == .keepLeft && Valhalla.turn(17, angle: 3) == nil && Valhalla.turn(17, angle: 80) == .right && Valhalla.turn(27, angle: 90) == nil && Valhalla.turn(4, angle: 0) == nil, "duong dan")
+
+    // Tuyen co 2400 m cao toc o giua
+    let hp = [Vec2(0, 0), Vec2(0, 300), Vec2(0, 1500), Vec2(0, 2700), Vec2(200, 2700)]
+    func hw(_ on: Bool) -> [[String: Any]] { [["type": 1, "begin_shape_index": 0, "length": 0.3], ["type": 17, "begin_shape_index": 1, "length": 2.4, "street_names": ["CT.37"]].merging(on ? ["highway": true] : [:]) { a, _ in a }, ["type": 10, "begin_shape_index": 3, "length": 0.2], ["type": 4, "begin_shape_index": 4, "length": 0]] }
+    let dirty = reply(hp, hw(true), highway: true), clean = reply([Vec2(0, 0), Vec2(-300, 0), Vec2(-300, 2700), Vec2(200, 2700)], [["type": 1, "begin_shape_index": 0], ["type": 10, "begin_shape_index": 1], ["type": 10, "begin_shape_index": 2], ["type": 4, "begin_shape_index": 3]])
+    let d = Valhalla.answer(dirty, destination: "", english: false)!
+    check(abs(d.motorwayM - 2400) < 2 && d.motorway.count == 4 && d.motorway.allSatisfy { abs(f.x($0.lon)) < 0.3 && f.y($0.lat) > 600 && f.y($0.lat) < 2400 }, "cao toc \(d.motorwayM) \(d.motorway.map { f.y($0.lat) })")
+    check(Valhalla.answer(reply(hp, hw(false), highway: true), destination: "", english: false)!.motorwayM == 1, "may chu noi co cao toc nhung khong chi doan nao")
+
+    var asked: [[String: Any]] = []
+    func run(_ replies: [Data?], timeout: Double = 12) -> Valhalla.Reply {
+        asked = []
+        Valhalla.testFetch = { q in let i = asked.count; asked.append((try! JSONSerialization.jsonObject(with: q)) as! [String: Any]); return i < replies.count ? replies[i] : replies.last! }
+        var out = Valhalla.Reply.noPath
+        syncWait { out = await Valhalla.bikeRoute(from: (21, 105.82), heading: 10, to: (21.02, 105.82), destination: "Nhà", avoidToll: false, english: false, timeout: timeout) }
+        Valhalla.testFetch = nil
+        return out
+    }
+    func fault(_ code: Int) -> Data { Data("{\"error_code\":\(code),\"error\":\"x\",\"status_code\":400}".utf8) }
+    if case .ok(let a) = run([clean]) { check(a.motorwayM == 0 && asked.count == 1, "sach ngay lan dau") } else { check(false, "phai co duong") }
+    if case .ok(let a) = run([dirty, clean]) {          // dinh cao toc: hoi lai, gui kem diem can tranh
+        check(a.motorwayM == 0 && asked.count == 2 && asked[0]["exclude_locations"] == nil && (asked[1]["exclude_locations"] as? [Any])?.count == 4, "hoi lai de tranh cao toc \(asked.count)")
+    } else { check(false, "phai co duong") }
+    if case .ok(let a) = run([dirty]) { check(a.motorwayM > 2000 && asked.count == 3, "khong tranh duoc: dung + bao, hoi \(asked.count) lan") } else { check(false, "phai co duong") }
+    if case .ok(let a) = run([dirty, fault(442)]) { check(a.motorwayM > 2000 && asked.count == 2, "tranh them thi het duong") } else { check(false, "phai co duong") }
+    if case .ok(let a) = run([dirty, nil]) { check(a.motorwayM > 2000, "mat mang luc hoi lai") } else { check(false, "phai co duong") }
+    if case .ok = run([dirty, clean], timeout: 1.2) { check(asked.count == 1, "het gio thi khong hoi them") } else { check(false, "phai co duong") }
+    if case .noPath = run([fault(442)]) {} else { check(false, "442 = khong co duong") }
+    if case .noPath = run([fault(171)]) {} else { check(false, "171 = khong co duong gan do") }
+    if case .failed = run([fault(154)]) {} else { check(false, "loi khac: hoi lai sau") }
+    if case .failed = run([nil]) {} else { check(false, "mat mang") }
+    if case .failed = run([Data("<html>429".utf8)]) {} else { check(false, "rac") }
+    if case .failed = Valhalla.read(status: 502, Data("bad gateway".utf8), destination: "", english: false) {} else { check(false, "HTTP 502") }
+    var many: [[String: Any]] = []; for i in 0..<12 { many.append(["type": 17, "begin_shape_index": i, "length": 6, "highway": true]) }
+    let long = (0..<13).map { Vec2(0, Double($0) * 6000) }
+    if case .ok = run([reply(long, many)]) { check(((asked[1]["exclude_locations"] as? [Any])?.count ?? 99) <= 45, "may chu chi nhan 50 diem") } else { check(false, "phai co duong") }
 }
 
 print("\(checks) kiem tra, \(fails) loi")

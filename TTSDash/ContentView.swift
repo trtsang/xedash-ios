@@ -208,6 +208,11 @@ struct ContentView: View {
                             .font(.headline)
                         Spacer()
                     }
+                    if plan.source != .apple {
+                        Text(plan.source == .bike ? L("Đường cho xe máy • dữ liệu © OpenStreetMap") : L("Dữ liệu đường © OpenStreetMap"))
+                            .font(.caption).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     if dev.unlocked {
                         Toggle("Mô phỏng chạy \(Int(dev.simSpeedKmh)) km/h (Dev)", isOn: $nav.simulate)
                             .font(.subheadline)

@@ -1,0 +1,39 @@
+import Foundation
+
+/// Hoi THAT may chu chi duong bang dung ma cua app (chay tren may Mac cua GitHub luc dung app, khong chan ban dung neu may chu ban).
+/// Cac cap diem di / den la noi o to bi dua len duong cam xe may (kiem tra 29/12/2026).
+func liveCheck() -> Int32 {
+    struct Trip { var title: String; var a: (lat: Double, lon: Double); var b: (lat: Double, lon: Double); var banned: String }
+    let trips = [
+        Trip(title: "Ngã Tư Sở → Minh Khai (Vành đai 2 trên cao)", a: (21.003, 105.819), b: (20.997, 105.865), banned: "Vành đai 2"),
+        Trip(title: "Mai Dịch → Giải Phóng (Vành đai 3 trên cao)", a: (21.037, 105.775), b: (20.981, 105.841), banned: "Vành đai 3"),
+        Trip(title: "Nhật Tân → Nội Bài (Võ Nguyên Giáp)", a: (21.10, 105.82), b: (21.21, 105.80), banned: "Võ Nguyên Giáp"),
+        Trip(title: "Quận 1 → Phú Hữu (cao tốc Long Thành)", a: (10.774, 106.70), b: (10.80, 106.80), banned: "CT.29"),
+    ]
+    var bad: Int32 = 0
+    func text(_ r: Valhalla.Answer) -> String {
+        let f = EnuFrame(lat: r.route.lat[0], lon: r.route.lon[0])
+        var s = [0.0]
+        for i in 1..<r.route.lat.count { s.append(s[i - 1] + Poly.dist(Vec2(f.x(r.route.lon[i - 1]), f.y(r.route.lat[i - 1])), Vec2(f.x(r.route.lon[i]), f.y(r.route.lat[i])))) }
+        return "\(Int(r.route.totalM)) m, \(Int(r.route.timeS / 60)) phút, cao tốc \(Int(r.motorwayM)) m: " + r.route.mans.map { "\(Int(s[$0.index]))m \($0.type)(\($0.angle)\($0.exitNo > 0 ? ",ra \($0.exitNo)" : "")) \($0.name)" }.joined(separator: " | ")
+    }
+    func say(_ ok: Bool, _ t: String) { if !ok { bad += 1 }; print("LIVE \(ok ? "OK" : "SAI") \(t)") }
+    syncWait {
+        for (i, t) in trips.enumerated() {
+            let t0 = Date()
+            let r = await Valhalla.bikeRoute(from: t.a, heading: nil, to: t.b, destination: "Đích", avoidToll: false, english: false, timeout: 12)
+            guard case .ok(let bike) = r else { say(false, "\(t.title): \(r)"); continue }
+            let names = bike.route.mans.map { $0.name }
+            say(bike.motorwayM == 0 && !names.contains { $0.contains(t.banned) }, "\(t.title) [\(Int(Date().timeIntervalSince(t0) * 1000)) ms] XE MÁY " + text(bike))
+            if i == 1 {                                   // o to: phai dinh cao toc, roi bat may chu tranh cac diem lay mau -> phai het
+                let q = Valhalla.body(from: t.a, heading: nil, to: t.b, vehicle: .car, avoidHighway: false, avoidToll: false, english: false)
+                guard case .ok(let car) = await Valhalla.ask(q, destination: "Đích", english: false, timeout: 12) else { say(false, "Ô TÔ không trả lời"); continue }
+                say(car.motorwayM > 3000 && car.motorway.count >= 3, "Ô TÔ cùng điểm: " + text(car))
+                let q2 = Valhalla.body(from: t.a, heading: nil, to: t.b, vehicle: .car, avoidHighway: false, avoidToll: false, exclude: car.motorway, english: false)
+                let r2 = await Valhalla.ask(q2, destination: "Đích", english: false, timeout: 12)
+                if case .ok(let c2) = r2 { say(c2.motorwayM < car.motorwayM * 0.5, "Ô TÔ, bắt tránh \(car.motorway.count) điểm cao tốc: " + text(c2)) } else { say(false, "bắt tránh điểm: \(r2)") }
+            }
+        }
+    }
+    return bad
+}

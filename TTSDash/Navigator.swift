@@ -212,34 +212,79 @@ final class Navigator: ObservableObject {
     // MARK: Tinh tuyen
 
     /// Hoi Apple Maps, toi da `limit` giay: chay nen luc song yeu MapKit co the treo rat lau, ma xe thi van dang chay.
-    private static func askApple(_ r: MKDirections.Request, limit: Double) async -> (MKRoute?, String) {
-        typealias Answer = (MKRoute?, String)
+    /// offline: mat mang / qua lau khong tra loi (hoi lai ngay cung vo ich), khac voi "khong co duong nao nhu yeu cau".
+    private typealias AppleAnswer = (route: MKRoute?, why: String, offline: Bool)
+    private static func askApple(_ r: MKDirections.Request, limit: Double) async -> AppleAnswer {
+        typealias Answer = AppleAnswer
         /// Chi tra loi mot lan: Apple hoac dong ho, cai nao toi truoc. Luon dung tren luong chinh.
         final class Once {
             private var c: CheckedContinuation<Answer, Never>?
             init(_ c: CheckedContinuation<Answer, Never>) { self.c = c }
             var open: Bool { c != nil }
-            func finish(_ route: MKRoute?, _ why: String) {
-                c?.resume(returning: (route, why))
+            func finish(_ route: MKRoute?, _ why: String, offline: Bool) {
+                c?.resume(returning: (route, why, offline))
                 c = nil
             }
         }
         return await withCheckedContinuation { (c: CheckedContinuation<Answer, Never>) in
             let d = MKDirections(request: r), once = Once(c)
             d.calculate { resp, err in
-                let route = resp?.routes.first, why = err?.localizedDescription ?? ""
-                DispatchQueue.main.async { once.finish(route, why) }
+                let route = resp?.routes.first, why = err?.localizedDescription ?? "", off = (err as NSError?)?.domain == NSURLErrorDomain
+                DispatchQueue.main.async { once.finish(route, why, offline: off) }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + limit) {
                 if once.open { d.cancel() }
-                once.finish(nil, L("quá lâu không trả lời"))
+                once.finish(nil, L("quá lâu không trả lời"), offline: true)
             }
         }
     }
 
+    /// Cai dat tuyen duong (man hinh Cai dat).
+    private struct RouteOptions {
+        var bike: Bool              // tranh duong cam xe may (mac dinh BAT)
+        var avoidHighway: Bool
+        var avoidToll: Bool
+        static func load() -> RouteOptions {
+            let ud = UserDefaults.standard
+            return RouteOptions(bike: ud.object(forKey: "avoidCarOnly") as? Bool ?? true, avoidHighway: ud.bool(forKey: "avoidHighway"), avoidToll: ud.bool(forKey: "avoidToll"))
+        }
+    }
+
+    // Dang phai di tam theo Apple Maps (tinh cho o to) vi chua hoi duoc duong cho xe may: luc dan duong tu hoi lai, duoc thi doi sang
+    private var bikeRetry = false
+    private var bikeTryAt = -1e9
+    private var bikeTries = 0
+
+    /// Huong xe dang chay (nil = dung yen / khong ro): Valhalla dung no de khong bat quay dau.
+    private static func heading(_ g: GpsSample?) -> Double? { g.flatMap { $0.speed > 2.2 && $0.course >= 0 ? $0.course : nil } }
+
+    /// Duong cho XE MAY (OpenStreetMap). plan = nil: chua co duong, kem loi bao cho nguoi dung; retry: nen hoi lai sau (mang yeu / may chu ban).
+    @MainActor
+    private func bikePlan(from s: CLLocationCoordinate2D, heading: Double?, to dest: MKMapItem, avoidToll: Bool, timeout: Double) async -> (plan: RoutePlan?, note: String, retry: Bool) {
+        let c = dest.placemark.coordinate, log = AppLog.shared
+        let r = await Valhalla.bikeRoute(from: (s.latitude, s.longitude), heading: heading, to: (c.latitude, c.longitude), destination: dest.name ?? "Đích",
+                                         avoidToll: avoidToll, english: AppLang.code == "en", timeout: timeout)
+        switch r {
+        case .ok(let a):
+            log.add("TUYEN", "OpenStreetMap trả về đường cho xe máy \(safeInt(a.route.totalM)) m" + (a.motorwayM > 0 ? ", vẫn còn \(safeInt(a.motorwayM)) m cao tốc" : ""))
+            return (RoutePlan(input: a.route, note: "OpenStreetMap, đường cho xe máy", source: .bike),
+                    a.motorwayM > 0 ? L("Đường này vẫn còn đoạn cao tốc vì không tìm được đường tránh. Hãy để ý biển cấm xe máy.") : "", false)
+        case .noPath:
+            log.add("TUYEN", "OpenStreetMap: không có đường nào cho xe máy tới đích")
+            return (nil, L("Không có đường nào tránh hết đoạn cấm xe máy, đang dùng đường của Apple Maps. Hãy để ý biển cấm."), false)
+        case .failed(let why):
+            log.add("TUYEN", "Chưa hỏi được đường cho xe máy: \(why)")
+            return (nil, L("Chưa hỏi được đường riêng cho xe máy, đang tạm dùng đường của Apple Maps. Hãy để ý biển cấm xe máy."), true)
+        }
+    }
+
     /// reroute: vi tri + huong luc xe roi tuyen (nil = tinh duong binh thuong). Tuyen cu giu nguyen cho toi khi co tuyen moi.
-    /// Apple Maps truoc. Dich vu du phong (Valhalla, du lieu OpenStreetMap) chi khi Apple khong tra loi duoc, hoac khi vua lo cho re ma Apple
-    /// bat quay dau: MapKit khong nhan huong xe dang chay, con Valhalla thi co, nen no tim duoc duong di tiep.
+    ///
+    /// "Tránh đường cấm xe máy" BAT (mac dinh): lay duong cho xe may tu OpenStreetMap; Apple Maps duoc hoi CUNG LUC lam phuong an du phong nen
+    /// may chu kia hong cung khong phai cho them. MapKit chi tinh duong cho o to, khong co cach nao bao no tranh duong cam xe may.
+    ///
+    /// TAT: Apple Maps truoc. Valhalla chi khi Apple khong tra loi duoc, hoac khi vua lo cho re ma Apple bat quay dau: MapKit khong nhan huong
+    /// xe dang chay, con Valhalla thi co, nen no tim duoc duong di tiep.
     @MainActor
     func computeRoute(from start: CLLocationCoordinate2D?, reroute g: GpsSample? = nil) async {
         guard let dest = destination else { return }
@@ -250,57 +295,74 @@ final class Navigator: ObservableObject {
         let log = AppLog.shared
         message = L("Đang tính đường...")
         log.add("TUYEN", "Bắt đầu tính đường tới \"\(dest.name ?? "?")\" (cách \(safeInt(Geo.distance(start, dest.placemark.coordinate) / 1000)) km đường chim bay)")
-        let ud = UserDefaults.standard
-        let avoidHighway = ud.bool(forKey: "avoidHighway")
-        let avoidToll = ud.bool(forKey: "avoidToll")
+        let opt = RouteOptions.load()
+        let avoidAny = opt.bike || opt.avoidHighway || opt.avoidToll
         func makeRequest(avoid: Bool) -> MKDirections.Request {
             let r = MKDirections.Request()
             r.source = MKMapItem(placemark: MKPlacemark(coordinate: start))
             r.destination = dest
             r.transportType = .automobile
             if avoid {
-                r.highwayPreference = avoidHighway ? .avoid : .any
-                r.tollPreference = avoidToll ? .avoid : .any
+                r.highwayPreference = opt.bike || opt.avoidHighway ? .avoid : .any
+                r.tollPreference = opt.avoidToll ? .avoid : .any
             }
             return r
         }
-        /// Nguoi dung da dung dan duong / doi dich trong luc cho tinh lai: bo ket qua.
-        func stale() -> Bool { g != nil && (!isNavigating || destination !== dest) }
+        /// Trong luc cho, nguoi dung da doi dich / huy tuyen / dung dan duong: bo ket qua.
+        func stale() -> Bool { destination !== dest || (g != nil && !isNavigating) }
         let name = dest.name ?? "Đích", limit = g == nil ? 15.0 : 7.0
         var note = "", why = ""
-        var route: MKRoute?
-        if avoidHighway || avoidToll {
-            log.add("TUYEN", "Tránh: cao tốc=\(avoidHighway), trạm thu phí=\(avoidToll)")
-            route = await Navigator.askApple(makeRequest(avoid: true), limit: limit).0
-        }
-        if route == nil {
-            (route, why) = await Navigator.askApple(makeRequest(avoid: false), limit: limit)
-            if route != nil, avoidHighway || avoidToll {   // khong co duong nao tranh duoc: dung duong thuong va bao cho nguoi dung
-                note = L("Không có đường tránh được cao tốc / trạm thu phí, đang dùng đường thường.")
-                log.add("TUYEN", note)
-            }
-        }
-        if stale() { return }
-        if let r = route { log.add("TUYEN", "MapKit trả về tuyến \(safeInt(r.distance / 1000)) km, \(r.steps.count) bước, \(r.polyline.pointCount) điểm") }
-        else { log.add("TUYEN", "Apple Maps không cho tuyến: \(why.isEmpty ? "không rõ lý do" : why)") }
-        var fresh = route.map { RoutePlan(route: $0, destinationName: name) }
-        let back = g.map { p in fresh.map { Nav3Driver.startsBackwards($0.input, gps: p) } ?? false } ?? false
-        if fresh == nil || back {
-            let c = dest.placemark.coordinate
-            let head = g.flatMap { $0.speed > 2.2 && $0.course >= 0 ? $0.course : nil }
-            let other = await Valhalla.route(from: (start.latitude, start.longitude), heading: head, to: (c.latitude, c.longitude), destination: name,
-                                             avoidHighway: avoidHighway, avoidToll: avoidToll, english: AppLang.code == "en", timeout: fresh == nil ? 8 : 3)
+        var fresh: RoutePlan?
+        if avoidAny { log.add("TUYEN", "Tránh: đường cấm xe máy=\(opt.bike), cao tốc=\(opt.avoidHighway), trạm thu phí=\(opt.avoidToll)") }
+
+        // 1. Duong cho xe may
+        var standby: Task<AppleAnswer, Never>?
+        var retry = false
+        if opt.bike {
+            standby = Task { @MainActor in await Navigator.askApple(makeRequest(avoid: true), limit: limit) }
+            let r = await bikePlan(from: start, heading: Navigator.heading(g), to: dest, avoidToll: opt.avoidToll, timeout: g == nil ? 10 : 5)
             if stale() { return }
-            if let o = other {
-                if let f = fresh {
-                    // Di vong xa hon nhieu so voi quay dau thi thoi, quay dau
-                    if let p = g, !Nav3Driver.startsBackwards(o, gps: p), o.totalM < f.total + 1500, o.totalM < f.total * 1.7 + 300 {
-                        log.add("TUYEN", "Apple Maps bảo quay đầu (\(safeInt(f.total)) m); dùng đường đi tiếp của OpenStreetMap (\(safeInt(o.totalM)) m)")
-                        fresh = RoutePlan(input: o, note: "OpenStreetMap (Valhalla)")
+            fresh = r.plan
+            note = r.note
+            retry = r.retry
+        }
+
+        // 2. Apple Maps
+        if fresh == nil {
+            var route: MKRoute?, offline = false
+            if let s = standby {
+                (route, why, offline) = await s.value
+            } else if avoidAny {
+                (route, why, offline) = await Navigator.askApple(makeRequest(avoid: true), limit: limit)
+            }
+            if route == nil, !offline {
+                (route, why, offline) = await Navigator.askApple(makeRequest(avoid: false), limit: limit)
+                if route != nil, avoidAny, note.isEmpty {   // khong co duong nao tranh duoc: dung duong thuong va bao cho nguoi dung
+                    note = L("Không có đường tránh được cao tốc / trạm thu phí, đang dùng đường thường.")
+                    log.add("TUYEN", note)
+                }
+            }
+            if stale() { return }
+            if let r = route { log.add("TUYEN", "MapKit trả về tuyến \(safeInt(r.distance / 1000)) km, \(r.steps.count) bước, \(r.polyline.pointCount) điểm") }
+            else { log.add("TUYEN", "Apple Maps không cho tuyến: \(why.isEmpty ? "không rõ lý do" : why)") }
+            fresh = route.map { RoutePlan(route: $0, destinationName: name) }
+            let back = g.map { p in fresh.map { Nav3Driver.startsBackwards($0.input, gps: p) } ?? false } ?? false
+            if !opt.bike, fresh == nil || back {
+                let c = dest.placemark.coordinate
+                let other = await Valhalla.route(from: (start.latitude, start.longitude), heading: Navigator.heading(g), to: (c.latitude, c.longitude), destination: name,
+                                                 avoidHighway: opt.avoidHighway, avoidToll: opt.avoidToll, english: AppLang.code == "en", timeout: fresh == nil ? 8 : 3)
+                if stale() { return }
+                if let o = other {
+                    if let f = fresh {
+                        // Di vong xa hon nhieu so voi quay dau thi thoi, quay dau
+                        if let p = g, !Nav3Driver.startsBackwards(o, gps: p), o.totalM < f.total + 1500, o.totalM < f.total * 1.7 + 300 {
+                            log.add("TUYEN", "Apple Maps bảo quay đầu (\(safeInt(f.total)) m); dùng đường đi tiếp của OpenStreetMap (\(safeInt(o.totalM)) m)")
+                            fresh = RoutePlan(input: o, note: "OpenStreetMap (Valhalla)", source: .osmCar)
+                        }
+                    } else {
+                        log.add("TUYEN", "Dùng tuyến dự phòng của OpenStreetMap (Valhalla)")
+                        fresh = RoutePlan(input: o, note: "OpenStreetMap (Valhalla)", source: .osmCar)
                     }
-                } else {
-                    log.add("TUYEN", "Dùng tuyến dự phòng của OpenStreetMap (Valhalla)")
-                    fresh = RoutePlan(input: o, note: "OpenStreetMap (Valhalla)")
                 }
             }
         }
@@ -308,19 +370,44 @@ final class Navigator: ObservableObject {
             message = why.isEmpty ? L("Không tìm thấy đường đi.") : Lf("Lỗi tính đường: %@", why)
             return
         }
-        log.add("TUYEN", "Đã xử lý tuyến: \(newPlan.coords.count) điểm, \(newPlan.maneuvers.count) chỗ rẽ, \(newPlan.fit)")
-        plan = newPlan
+        bikeRetry = retry
+        bikeTryAt = Navigator.clock()
+        if g == nil { bikeTries = 0 }
+        adopt(newPlan, name: name, note: note)
+        if !isNavigating, useV3 { tiles.prefetch(lat: newPlan.input.lat, lon: newPlan.input.lon) }      // tai truoc ban do doc tuyen, luc con mang tot
+        if legacyLink() { sideStore.ensureLoaded(near: start) }   // tai truoc duong nhanh / ho nuoc quanh diem xuat phat
+    }
+
+    /// Dung tuyen moi (dang dan duong thi dua ngay cho board).
+    private func adopt(_ p: RoutePlan, name: String, note: String) {
+        let log = AppLog.shared
+        log.add("TUYEN", "Đã xử lý tuyến: \(p.coords.count) điểm, \(p.maneuvers.count) chỗ rẽ, \(p.fit)")
+        plan = p
         hint = 0
         message = note
-        log.add("TUYEN", "Tới \"\(name)\": \(safeInt(newPlan.total)) m, \(safeInt(newPlan.travelTime / 60)) phút, \(newPlan.maneuvers.count) chỗ rẽ")
-        if isNavigating {
-            installRoute(newPlan)
-        } else if useV3 {
-            tiles.prefetch(lat: newPlan.input.lat, lon: newPlan.input.lon)      // tai truoc ban do doc tuyen, luc con mang tot
-        }
-        if legacyLink() { sideStore.ensureLoaded(near: start) }   // tai truoc duong nhanh / ho nuoc quanh diem xuat phat
-        for (i, m) in newPlan.maneuvers.enumerated().prefix(40) {
+        log.add("TUYEN", "Tới \"\(name)\": \(safeInt(p.total)) m, \(safeInt(p.travelTime / 60)) phút, \(p.maneuvers.count) chỗ rẽ")
+        if isNavigating { installRoute(p) }
+        for (i, m) in p.maneuvers.enumerated().prefix(40) {
             log.add("TUYEN", "#\(i + 1) +\(safeInt(m.along)) m  \"\(m.raw)\" → \(m.kind.label(exitNo: m.exitNo)) | tên đường: \(m.street.isEmpty ? "(trống)" : m.street)")
+        }
+    }
+
+    /// Dang di tam theo duong cua Apple Maps: hoi lai duong cho xe may tu cho xe dang chay, duoc thi doi sang.
+    private func retryBike(_ g: GpsSample, now: Double) {
+        guard let dest = destination else { return }
+        bikeTryAt = now
+        bikeTries += 1
+        let o = Nav3Driver.rerouteOrigin(g), old = plan
+        Task { @MainActor in
+            let r = await self.bikePlan(from: CLLocationCoordinate2D(latitude: o.lat, longitude: o.lon), heading: Navigator.heading(g), to: dest,
+                                        avoidToll: RouteOptions.load().avoidToll, timeout: 6)
+            // Trong luc cho: da dung, doi dich, hoac da co tuyen khac
+            guard self.isNavigating, self.destination === dest, self.plan === old, !self.v3.rerouting else { return }
+            self.bikeRetry = r.retry
+            guard let p = r.plan, p.coords.count >= 2 else { return }
+            AppLog.shared.add("TUYEN", "Đổi từ đường của Apple Maps sang đường cho xe máy")
+            self.adopt(p, name: dest.name ?? "Đích", note: r.note)
+            self.onKick()
         }
     }
 
@@ -552,6 +639,7 @@ final class Navigator: ObservableObject {
         v3.link.lead = simulate ? 0 : DevSettings.shared.gpsLead
         v3.fix(g, now: now)
         if v3.needsReroute(now: now) { reroute(g, now: now) }
+        else if bikeRetry, !simulate, !v3.rerouting, v3.arrivedAt == nil, bikeTries < 8, now - bikeTryAt > 25, RouteOptions.load().bike { retryBike(g, now: now) }
         onKick()
         let off = v3.rerouting || (v3.tracker.offRoute && v3.arrivedAt == nil)
         if offRoute != off { offRoute = off }
