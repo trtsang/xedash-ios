@@ -196,6 +196,32 @@ enum TurnText {
         if Poly.dist(b0, b1) < 0.5 || Poly.dist(f0, f1) < 0.5 { return 0 }
         return Poly.turn(Poly.bearing(b0, b1), Poly.bearing(f0, f1))
     }
+    /// Tong do be lai (do) cua tuyen trong `dist` met ke tu diem i theo huong dir.
+    static func bend(_ p: [Vec2], from i: Int, dir: Int, dist: Double) -> Double {
+        var sum = 0.0, prev: Double?, a = p[i], d = 6.0
+        while d <= dist {
+            let b = walk(p, from: i, dir: dir, dist: d)
+            if Poly.dist(a, b) < 1 { break }
+            let h = Poly.bearing(a, b)
+            if let q = prev { sum += abs(Poly.turn(q, h)) }
+            prev = h
+            a = b
+            d += 6
+        }
+        return sum
+    }
+    /// Loi "Tại vòng xuyến, đi theo lối ra thứ..." phai bao o cho VAO vong. Neu diem dich vu dua lai la cho RA (truoc no la cung tron, sau no la
+    /// duong thang) thi lui ve cho vao.
+    static func roundaboutEntry(_ p: [Vec2], at i: Int) -> Int {
+        guard i > 1, i < p.count - 1, bend(p, from: i, dir: 1, dist: 72) < 60, bend(p, from: i, dir: -1, dist: 90) > 130 else { return i }
+        var k = i, gone = 0.0
+        while k > 1, gone < 150 {
+            gone += Poly.dist(p[k], p[k - 1])
+            k -= 1
+            if gone > 25, bend(p, from: k, dir: -1, dist: 30) < 14, bend(p, from: k, dir: 1, dist: 36) > 20 { return k }
+        }
+        return i
+    }
     /// Vong xuyen: goc giua huong vao va huong DUONG RA (tim cho tuyen da ra khoi vong: ba day cung lien tiep gan nhu thang hang).
     static func roundaboutAngle(_ p: [Vec2], at i: Int, stepLength: Double) -> Double {
         guard i > 0, i < p.count - 1 else { return 0 }
@@ -280,14 +306,19 @@ enum TurnText {
         for st in steps {
             let q = parse(st.text)
             if q.kind == .arrive || q.kind == .arriveLeft || q.kind == .arriveRight { continue }      // diem den them o cuoi
-            let i = max(0, min(p.count - 1, st.index))
+            var i = max(0, min(p.count - 1, st.index))
             if i <= start {                                                                     // buoc dau: chi lay ten duong
                 if !q.street.isEmpty { out.append(Nav3Man(index: i, type: NavTurn.none, name: q.street)) }
                 continue
             }
             if i >= p.count - 1 { continue }
-            var a = angle(p, at: i)
-            if q.kind == .roundabout { a = roundaboutAngle(p, at: i, stepLength: st.length) }
+            var a = 0.0
+            if q.kind == .roundabout {
+                i = roundaboutEntry(p, at: i)
+                a = roundaboutAngle(p, at: i, stepLength: st.length + 60)
+            } else {
+                a = angle(p, at: i)
+            }
             guard let t = classify(q, angle: a) else {
                 if !q.street.isEmpty { out.append(Nav3Man(index: i, type: NavTurn.none, name: q.street)) }
                 continue

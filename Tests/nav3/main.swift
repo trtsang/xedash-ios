@@ -119,6 +119,31 @@ do {
     check(z.atStart == 4 && z.steps[2].index == ends[1] && z.steps[2].text == texts[1], "tu nhan ra dau buoc: \(z.atEnd) \(z.atStart)")
 }
 
+// MARK: 1c. Vong xuyen: du dich vu dua diem VAO hay diem RA thi cung bao o cho vao, mui ten dung huong ra
+do {
+    for (exit, want) in [(75.0, 90.0), (180.0, 0.0), (270.0, -90.0)] {      // ra ben phai / di thang / ra ben trai (vong nguoc chieu kim dong ho)
+        for r in [12.0, 20.0, 32.0] {
+            var p = (0...10).map { Vec2(0, Double($0) * 20 - 200 - r) }                   // duong vao: tu nam len, toi mep duoi vong
+            let entry = p.count - 1
+            var a = 18.0
+            while a <= exit { p.append(Vec2(r * sin(a * .pi / 180), -r * cos(a * .pi / 180))); a += 18 }
+            let e = Vec2(r * sin(exit * .pi / 180), -r * cos(exit * .pi / 180)), out = p.count
+            p.append(e)
+            let h = exit == 180 ? 0.0 : (exit == 75 ? 90.0 : -90.0)
+            for k in 1...8 { p.append(Vec2(e.x + sin(h * .pi / 180) * 22 * Double(k), e.y + cos(h * .pi / 180) * 22 * Double(k))) }
+            for at in [entry, out] {
+                let m = TurnText.maneuvers(points: p, steps: [TurnText.Step(index: at, text: "Tại vòng xuyến, đi theo lối ra thứ hai vào Đường Láng", length: 176)], destination: "Nhà")
+                check(m[0].type == .roundabout && m[0].exitNo == 2, "loai")
+                if at == entry || exit > 100 { check(abs(Poly.dist(p[m[0].index], p[entry])) < 14, "vong \(r) m, ra \(exit): bao o diem \(m[0].index), cho vao \(entry)") }
+                check(abs(Poly.turn(Double(m[0].angle), want)) < (at == out && exit < 100 ? 60 : 26), "vong \(r) m, ra \(exit), diem \(at == entry ? "vao" : "ra"): goc \(m[0].angle), can \(want)")
+            }
+        }
+    }
+    // khuc cua gat truoc vong xuyen khong lam lui nham
+    let q = [Vec2(-200, 0), Vec2(0, 0), Vec2(0, 60), Vec2(8, 66), Vec2(12, 78), Vec2(8, 90), Vec2(0, 96), Vec2(0, 200)]
+    check(TurnText.roundaboutEntry(q, at: 2) == 2, "khuc cua truoc vong")
+}
+
 // MARK: 2. Tuyen + bam tuyen
 do {
     let f = EnuFrame(lat: 10.7769, lon: 106.7009)

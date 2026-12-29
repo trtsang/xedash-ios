@@ -138,6 +138,7 @@ chỉ app mới kích hoạt bước đó (khi gửi mật khẩu) nên iPhone �
 - Giao thức 3 (thư mục `TTSDash/Nav3`): app gửi cả tuyến + bản đồ quanh tuyến xuống board một lần, sau đó mỗi lần GPS chỉ gửi 1 gói 25 byte. Board tự vẽ mượt và tự đếm khoảng cách tới chỗ rẽ. App chạy nền nhẹ hơn nhiều (2 nhịp/giây thay vì 10).
 - Bản đồ nền lấy từ OpenFreeMap (ô vector, © OpenMapTiles, dữ liệu © OpenStreetMap), tải trước dọc cả tuyến và giữ trên máy; máy chủ lỗi thì dùng Overpass như cũ.
 - Rời tuyến: biết sau khoảng 3 lần GPS (trước đây phải lệch 60 m trong 4 giây), hỏi đường từ điểm phía trước xe, đi ngược chiều thì báo quay đầu.
+- Vừa lỡ chỗ rẽ mà Apple Maps bắt quay đầu, hoặc Apple Maps không trả lời được: hỏi thêm Valhalla (OpenStreetMap, máy chủ công cộng của FOSSGIS, chỉ gọi khi cần) vì nó nhận được hướng xe đang chạy.
 - Tới nơi 45 giây thì tự dừng dẫn đường (GPS không chạy ngầm).
 - Dev mode: chỉnh "Bù trễ GPS" (mặc định 0,25 giây).
 - Kiểm tra logic không cần Mac: `bash Tests/nav3/run.sh` (đặt `SWIFTC=` nếu swiftc không nằm trong PATH).
