@@ -24,6 +24,16 @@ func liveCheck() -> Int32 {
     }
     func say(_ ok: Bool, _ t: String) { if !ok { bad += 1 }; print("LIVE \(ok ? "OK" : "SAI") \(t)") }
     syncWait {
+        // Dang chay ma lo cho re: gui kem huong xe thi tuyen moi khong duoc bat quay dau ngay (duong hai chieu Khuong Dinh, Ha Noi)
+        var back: [String] = [], ok = true
+        for h in [0.0, 90, 180, 270] {
+            let at = (lat: 20.990, lon: 105.8155)
+            guard case .ok(let r) = await Valhalla.bikeRoute(from: at, heading: h, to: (21.029, 105.852), destination: "Đích", avoidToll: false, english: false, timeout: 12) else { back.append("\(Int(h))°: không trả lời"); ok = false; continue }
+            let b = Nav3Driver.startsBackwards(r.route, gps: GpsSample(lat: at.lat, lon: at.lon, speed: 9, course: h, accuracy: 5, time: 0))
+            if b { ok = false }
+            back.append("\(Int(h))°: \(b ? "QUAY ĐẦU" : "đi tiếp"), \(Int(r.route.totalM)) m")
+        }
+        say(ok, "Lỡ chỗ rẽ, gửi kèm hướng xe: " + back.joined(separator: " | "))
         for (i, t) in trips.enumerated() {          // tung cau mot, cach nhau toi thieu 1 giay (Valhalla tu gian)
             let t0 = Date()
             let r = await Valhalla.bikeRoute(from: t.a, heading: nil, to: t.b, destination: "Đích", avoidToll: false, english: false, timeout: 12)
@@ -33,10 +43,10 @@ func liveCheck() -> Int32 {
             if i == 1 {                                   // o to: phai dinh cao toc, roi bat may chu tranh cac diem lay mau -> phai het
                 let q = Valhalla.body(from: t.a, heading: nil, to: t.b, vehicle: .car, avoidHighway: false, avoidToll: false, english: false)
                 guard case .ok(let car) = await Valhalla.ask(q, destination: "Đích", english: false, timeout: 12) else { say(false, "Ô TÔ không trả lời"); continue }
-                say(car.motorwayM > 3000 && car.motorway.count >= 3, "Ô TÔ cùng điểm: " + text(car))
+                let dirty = car.motorwayM > 3000 && car.motorway.count >= 3
                 let q2 = Valhalla.body(from: t.a, heading: nil, to: t.b, vehicle: .car, avoidHighway: false, avoidToll: false, exclude: car.motorway, english: false)
                 let r2 = await Valhalla.ask(q2, destination: "Đích", english: false, timeout: 12)
-                if case .ok(let c2) = r2 { say(c2.motorwayM < car.motorwayM * 0.5, "Ô TÔ, bắt tránh \(car.motorway.count) điểm cao tốc: " + text(c2)) } else { say(false, "bắt tránh điểm: \(r2)") }
+                if case .ok(let c2) = r2 { say(dirty && c2.motorwayM < car.motorwayM * 0.5, "Ô TÔ cùng điểm: \(Int(car.motorwayM)) m cao tốc; bắt tránh \(car.motorway.count) điểm thì còn \(Int(c2.motorwayM)) m") } else { say(false, "bắt tránh điểm: \(r2)") }
             }
         }
     }
