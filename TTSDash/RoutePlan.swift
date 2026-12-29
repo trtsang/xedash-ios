@@ -3,8 +3,10 @@ import MapKit
 
 struct Maneuver {
     let along: Double   // vi tri doc theo tuyen (m)
-    let turn: Turn
+    let turn: Turn      // ma cu (0...7) cho board firmware < 0.31
     let street: String
+    var kind = NavTurn.straight   // loai day du: ngoat gap, giu ben, vong xuyen...
+    var exitNo = 0                // vong xuyen: loi ra thu may (0 = khong ro)
     var raw: String = ""   // loi chi dan goc cua MapKit (de ghi nhat ky)
 }
 
@@ -75,16 +77,20 @@ final class RoutePlan {
     let polyline: MKPolyline
     /// Duong ve tren ban do dien thoai: rut gon con <= ~1500 diem (tuyen xa co the co hang tram nghin diem).
     let displayCoords: [CLLocationCoordinate2D]
+    /// Dau vao cho giao thuc 3 (board tu giu ca tuyen)
+    let input: Nav3RouteInput
+    /// Doi chieu loi chi dan voi hinh dang tuyen (ghi nhat ky)
+    let fit: String
 
     init(route: MKRoute, destinationName: String) {
         var pts: [CLLocationCoordinate2D] = []
-        var stepStart: [Int] = []
+        var stepEnd: [Int] = []        // diem cuoi cua tung buoc tren tuyen (buoc sau bat dau dung tai diem nay)
         for step in route.steps {
-            stepStart.append(pts.count)
             for c in step.polyline.coordinates {
                 if let last = pts.last, Geo.distance(last, c) < 0.5 { continue }
                 pts.append(c)
             }
+            stepEnd.append(max(0, pts.count - 1))
         }
         coords = pts
         var cumulative = [Double](repeating: 0, count: pts.count)
@@ -104,56 +110,21 @@ final class RoutePlan {
         if let l = pts.last, let dl = disp.last, dl.latitude != l.latitude || dl.longitude != l.longitude { disp.append(l) }
         displayCoords = disp
 
+        // Loi chi dan + hinh dang tuyen -> cho re nam o dau, loai gi, loi ra vong xuyen, ten duong (xem Nav3/TurnText.swift)
+        let f = EnuFrame(lat: pts.first?.latitude ?? 0, lon: pts.first?.longitude ?? 0)
+        let flat = pts.map { Vec2(f.x($0.longitude), f.y($0.latitude)) }
+        let placed = TurnText.place(points: flat, ends: stepEnd, texts: route.steps.map { $0.instructions }, lengths: route.steps.map { $0.distance })
+        fit = "lời chỉ dẫn khớp chỗ rẽ trên bản đồ \(placed.atEnd)/\(placed.total) (nếu tính ở đầu đoạn: \(placed.atStart))"
+        input = Nav3RouteInput(lat: pts.map { $0.latitude }, lon: pts.map { $0.longitude }, steps: placed.steps,
+                               destination: destinationName, totalM: cumulative.last ?? 0, timeS: route.expectedTravelTime)
         var list: [Maneuver] = []
-        let lastIdx = max(0, pts.count - 1)
-        for (k, step) in route.steps.enumerated() where k > 0 {
-            let idx = min(stepStart[k], lastIdx)
-            if idx <= 0 || idx >= lastIdx { continue }
-            // diem truoc/sau it nhat 8 m de do huong ro hon.
-            var back = idx - 1
-            while back > 0 && cumulative[idx] - cumulative[back] < 8 { back -= 1 }
-            var fwd = idx + 1
-            while fwd < lastIdx && cumulative[fwd] - cumulative[idx] < 8 { fwd += 1 }
-            let inB = Geo.bearing(pts[back], pts[idx])
-            let outB = Geo.bearing(pts[idx], pts[fwd])
-            let geoTurn = Geo.turn(forDelta: Geo.angleDelta(from: inB, to: outB))
-            // Huong re uu tien theo loi chi dan cua MapKit (chinh xac hon hinh hoc); khong doc duoc thi dung hinh hoc.
-            let parts = RoutePlan.splitInstruction(step.instructions)
-            let t = RoutePlan.turnFromText(parts.action) ?? geoTurn
-            list.append(Maneuver(along: cumulative[idx], turn: t, street: parts.street, raw: step.instructions))
+        for m in TurnText.maneuvers(points: flat, steps: placed.steps, destination: destinationName) where m.type != NavTurn.none {
+            let raw = placed.steps.last { $0.index == m.index && !$0.text.isEmpty }?.text ?? ""
+            list.append(Maneuver(along: cumulative[m.index], turn: Turn(m.type, angle: Double(m.angle)), street: m.name,
+                                 kind: m.type, exitNo: m.exitNo, raw: raw))
         }
-        list.append(Maneuver(along: cumulative.last ?? 0, turn: .arrive, street: destinationName))
+        if list.isEmpty { list.append(Maneuver(along: cumulative.last ?? 0, turn: .arrive, street: destinationName, kind: .arrive)) }
         maneuvers = list
-    }
-
-    /// Tach loi chi dan (vd "Rẽ phải vào Nguyễn Huệ" / "Turn right onto Main St") thanh hanh dong + ten duong.
-    /// Khong co ten duong thi `street` rong (board se hien huong re).
-    static func splitInstruction(_ text: String) -> (action: String, street: String) {
-        let markers = [" vào ", " trên ", " theo ", " tới ", " onto ", " on ", " toward ", " towards "]
-        var best: (Range<String.Index>)?
-        for m in markers {   // tim tren chinh chuoi goc (khong lowercased) de chi so luon hop le
-            if let r = text.range(of: m, options: .caseInsensitive), best == nil || r.lowerBound < best!.lowerBound { best = r }
-        }
-        guard let r = best else { return (text, "") }
-        let action = String(text[text.startIndex..<r.lowerBound])
-        let street = String(text[r.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: " .,;:"))
-        return (action, street)
-    }
-
-    /// Doan huong re tu loi chi dan (tieng Viet / tieng Anh).
-    static func turnFromText(_ action: String) -> Turn? {
-        let t = action.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).lowercased()
-            .replacingOccurrences(of: "đ", with: "d")
-        // cau kieu "diem den o ben phai" khong phai la re phai
-        if ["diem den", "destination", "arrive", "da den", "den noi"].contains(where: { t.contains($0) }) { return nil }
-        func has(_ keys: [String]) -> Bool { keys.contains { t.contains($0) } }
-        if has(["quay dau", "u-turn", "u turn"]) { return .uTurn }
-        let left = has(["trai", "left"]), right = has(["phai", "right"])
-        let slight = has(["chech", "slight", "bear", "keep", "giu ben", "di cheo"])
-        if left && !right { return slight ? .slightLeft : .left }
-        if right && !left { return slight ? .slightRight : .right }
-        if has(["thang", "straight", "continue", "tiep tuc", "head"]) { return .straight }
-        return nil
     }
 
     /// Chieu vi tri len tuyen. `hint` la doan hien tai de tim nhanh.
@@ -206,11 +177,11 @@ final class RoutePlan {
         let eta = total > 0 ? safeInt((travelTime * (remaining / total) / 60).rounded(.up)) : 0
         if remaining < 25 {
             return NavPacket(turn: .arrive, distanceToTurn: safeInt(remaining), etaMinutes: 0,
-                             remainingMeters: safeInt(remaining), street: maneuvers.last?.street ?? "")
+                             remainingMeters: safeInt(remaining), street: maneuvers.last?.street ?? "", kind: maneuvers.last?.kind ?? .arrive)
         }
         let m = maneuvers.first(where: { $0.along > along + 3 }) ?? maneuvers[maneuvers.count - 1]
         return NavPacket(turn: m.turn, distanceToTurn: safeInt(max(0, m.along - along)), etaMinutes: eta,
-                         remainingMeters: safeInt(remaining), street: m.street)
+                         remainingMeters: safeInt(remaining), street: m.street, kind: m.kind, exitNo: m.exitNo)
     }
 }
 

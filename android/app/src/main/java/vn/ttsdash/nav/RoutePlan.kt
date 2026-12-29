@@ -75,7 +75,10 @@ class RoutePlan(route: RouteResult, destinationName: String) {
         val pts = ArrayList<LL>()
         val stepStart = ArrayList<Int>()
         for (step in route.steps) {
-            stepStart.add(pts.size)
+            // Diem dau buoc nay trung diem cuoi buoc truoc (khong them lan nua): cho re la CHINH diem do, khong phai diem ke tiep
+            val f = step.points.firstOrNull()
+            val l = pts.lastOrNull()
+            stepStart.add(if (f != null && l != null && Geo.distance(l, f) < 0.5) pts.size - 1 else pts.size)
             for (c in step.points) {
                 val last = pts.lastOrNull()
                 if (last != null && Geo.distance(last, c) < 0.5) continue

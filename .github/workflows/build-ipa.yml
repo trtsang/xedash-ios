@@ -23,6 +23,20 @@ jobs:
       - name: Cai XcodeGen
         run: brew install xcodegen
 
+      - name: Kiem tra logic chi duong
+        continue-on-error: true
+        run: |
+          set +e
+          bash Tests/nav3/run.sh > test.log 2>&1
+          code=$?
+          tail -n 40 test.log
+          if [ $code -ne 0 ]; then
+            grep -E "SAI|error:" test.log | head -20 | while IFS= read -r line; do echo "::error::KIEM TRA ${line:0:360}"; done
+          else
+            echo "::notice::$(tail -n 1 test.log)"
+          fi
+          exit $code
+
       - name: Tao TTSDash.xcodeproj
         run: xcodegen generate
 

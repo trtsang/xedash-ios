@@ -1,0 +1,322 @@
+import Foundation
+
+/// Mot net ban do da giai ma: loai (trung RoadClass cua board: 0 hem, 1 nho, 2 vua, 3 lon, 4 quoc lo, 8 nuoc, 9 cong vien) + diem (kinh do, vi do).
+struct TileShape {
+    var cls: UInt8
+    var lon: [Double], lat: [Double]
+    var minLon = 0.0, maxLon = 0.0, minLat = 0.0, maxLat = 0.0
+
+    init(cls: UInt8, lon: [Double], lat: [Double]) {
+        self.cls = cls; self.lon = lon; self.lat = lat
+        minLon = lon.min() ?? 0; maxLon = lon.max() ?? 0
+        minLat = lat.min() ?? 0; maxLat = lat.max() ?? 0
+    }
+    var isArea: Bool { cls >= 8 }
+}
+
+struct TileID: Hashable {
+    var x: Int, y: Int
+    static let zoom = 14
+    private static let n = Double(1 << zoom)
+
+    static func containing(lat: Double, lon: Double) -> TileID {
+        let la = max(-85.05, min(85.05, lat)) * .pi / 180
+        let fx = (lon + 180) / 360 * n, fy = (1 - log(tan(la) + 1 / cos(la)) / .pi) / 2 * n
+        return TileID(x: max(0, min(Int(n) - 1, Int(fx.rounded(.down)))), y: max(0, min(Int(n) - 1, Int(fy.rounded(.down)))))
+    }
+    /// Goc tren trai cua o (kinh do, vi do); px, py: vi tri trong o 0...1
+    func lonLat(_ px: Double, _ py: Double) -> (Double, Double) {
+        let lon = (Double(x) + px) / TileID.n * 360 - 180
+        let m = Double.pi * (1 - 2 * (Double(y) + py) / TileID.n)
+        return (lon, atan(sinh(m)) * 180 / .pi)
+    }
+}
+
+/// Bo doc Mapbox Vector Tile (protobuf) toi thieu cho luoc do OpenMapTiles (OpenFreeMap): chi lay lop transportation, water, landcover, park.
+/// Du lieu hong thi dung lai va tra ve phan da doc duoc (khong bao gio sap).
+enum MVT {
+    struct Reader {
+        let b: UnsafeBufferPointer<UInt8>
+        var p: Int
+        let end: Int
+        var ok = true
+
+        mutating func varint() -> UInt64 {
+            var v: UInt64 = 0, sh: UInt64 = 0
+            while p < end {
+                let c = b[p]
+                p += 1
+                v |= UInt64(c & 0x7F) << sh
+                if c < 128 { return v }
+                sh += 7
+                if sh > 63 { break }
+            }
+            ok = false
+            return 0
+        }
+        /// Doc 1 truong: (so hieu, kieu, doc con neu la khoi). Truong khong can thi goi skip.
+        mutating func field() -> (num: Int, wire: Int)? {
+            guard ok, p < end else { return nil }
+            let k = varint()
+            guard ok, k >> 3 > 0, k >> 3 < 1 << 20 else { ok = false; return nil }
+            return (Int(k >> 3), Int(k & 7))
+        }
+        mutating func block() -> Reader? {
+            let n = varint()
+            guard ok, n <= UInt64(end - p) else { ok = false; return nil }
+            let r = Reader(b: b, p: p, end: p + Int(n))
+            p += Int(n)
+            return r
+        }
+        mutating func skip(_ wire: Int) {
+            switch wire {
+            case 0: _ = varint()
+            case 1: p += 8
+            case 2: _ = block()
+            case 5: p += 4
+            default: ok = false
+            }
+            if p > end { ok = false }
+        }
+        var data: UnsafeBufferPointer<UInt8> { UnsafeBufferPointer(rebasing: b[p..<max(p, end)]) }
+    }
+
+    private enum Value { case str(String), num(Double) }
+
+    static func decode(_ d: Data, tile: TileID) -> [TileShape] {
+        var out: [TileShape] = []
+        d.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            let b = raw.bindMemory(to: UInt8.self)
+            var r = Reader(b: b, p: 0, end: b.count)
+            while let f = r.field() {
+                if f.num == 3, f.wire == 2 {
+                    guard let l = r.block() else { break }
+                    layer(l, tile: tile, out: &out)
+                } else {
+                    r.skip(f.wire)
+                }
+            }
+        }
+        return out
+    }
+
+    private static func layer(_ r0: Reader, tile: TileID, out: inout [TileShape]) {
+        // Luot 1: ten lop (de bo qua nhanh cac lop khong can), khoa, gia tri, extent
+        var r = r0
+        var name = ""
+        var extent = 4096.0
+        var keys: [String] = [], values: [Value] = []
+        var feats: [Reader] = []
+        while let f = r.field() {
+            switch (f.num, f.wire) {
+            case (1, 2):
+                guard let s = r.block() else { return }
+                name = String(decoding: s.data, as: UTF8.self)
+                if !["transportation", "water", "landcover", "park"].contains(name) { return }
+            case (2, 2):
+                guard let s = r.block() else { return }
+                feats.append(s)
+            case (3, 2):
+                guard let s = r.block() else { return }
+                keys.append(String(decoding: s.data, as: UTF8.self))
+            case (4, 2):
+                guard let s = r.block() else { return }
+                values.append(value(s))
+            case (5, 0):
+                extent = Double(max(1, r.varint()))
+            default:
+                r.skip(f.wire)
+            }
+            if !r.ok { return }
+        }
+        guard !name.isEmpty else { return }
+        for f in feats { feature(f, layer: name, keys: keys, values: values, extent: extent, tile: tile, out: &out) }
+    }
+
+    private static func value(_ r0: Reader) -> Value {
+        var r = r0
+        while let f = r.field() {
+            switch (f.num, f.wire) {
+            case (1, 2):
+                guard let s = r.block() else { return .num(0) }
+                return .str(String(decoding: s.data, as: UTF8.self))
+            case (4, 0), (5, 0), (7, 0): return .num(Double(r.varint() & 0xFFFF_FFFF))
+            default: r.skip(f.wire)
+            }
+        }
+        return .num(0)
+    }
+
+    private static func feature(_ r0: Reader, layer: String, keys: [String], values: [Value], extent: Double, tile: TileID, out: inout [TileShape]) {
+        var r = r0
+        var type = 0
+        var tags: Reader?, geom: Reader?
+        while let f = r.field() {
+            switch (f.num, f.wire) {
+            case (2, 2): tags = r.block()
+            case (3, 0): type = Int(r.varint() & 0xFF)
+            case (4, 2): geom = r.block()
+            default: r.skip(f.wire)
+            }
+            if !r.ok { return }
+        }
+        guard var g = geom else { return }
+        var cls = "", sub = "", service = "", ramp = false
+        if var t = tags {
+            while t.p < t.end {
+                let k = Int(truncatingIfNeeded: t.varint()), v = Int(truncatingIfNeeded: t.varint())
+                guard t.ok, k >= 0, k < keys.count, v >= 0, v < values.count else { break }
+                switch (keys[k], values[v]) {
+                case ("class", .str(let s)): cls = s
+                case ("subclass", .str(let s)): sub = s
+                case ("service", .str(let s)): service = s
+                case ("ramp", .num(let n)): ramp = n != 0
+                default: break
+                }
+            }
+        }
+        var code: UInt8
+        if layer == "transportation" {
+            guard type == 2, let c = roadClass(cls, sub, service, ramp) else { return }
+            code = c
+        } else {
+            guard type == 3 else { return }
+            if layer == "water" {
+                if cls == "swimming_pool" { return }
+                code = 8
+            } else if layer == "park" {
+                if cls == "aboriginal_lands" { return }
+                code = 9
+            } else {
+                guard cls == "wood" || cls == "grass" else { return }
+                code = 9
+            }
+        }
+
+        // Hinh hoc: lenh (id | so lan << 3), toa do cong don zigzag
+        var x = 0, y = 0
+        var ring: [(Double, Double)] = []
+        var rings: [[(Double, Double)]] = []
+        func flush() {
+            if ring.count >= (type == 3 ? 3 : 2) { rings.append(ring) }
+            ring = []
+        }
+        func zz(_ v: UInt64) -> Int { let u = UInt32(truncatingIfNeeded: v); return Int(Int32(bitPattern: (u >> 1) ^ (~(u & 1) &+ 1))) }
+        while g.p < g.end {
+            let c = g.varint()
+            guard g.ok else { break }
+            let id = c & 7
+            var n = Int(truncatingIfNeeded: c >> 3)
+            if id == 7 { flush(); continue }
+            guard id == 1 || id == 2, n >= 0, n <= g.end - g.p + 1 else { break }
+            while n > 0 {
+                n -= 1
+                x &+= zz(g.varint()); y &+= zz(g.varint())
+                guard g.ok, abs(x) < 1 << 24, abs(y) < 1 << 24 else { return }
+                if id == 1 { flush() }
+                ring.append((Double(x) / extent, Double(y) / extent))
+            }
+        }
+        flush()
+
+        if type == 2 {
+            for l in rings {
+                for seg in clipLine(l) { emit(code, seg, tile, &out) }
+            }
+            return
+        }
+        // Da giac: vong ngoai co dien tich duong (theo he truc y huong xuong cua MVT), vong trong (dao, lo) am. Noi lo vao vong ngoai bang mot
+        // "cau" di roi ve cung duong: to theo luat chan / le thi cau tu triet tieu.
+        var outer: [(Double, Double)] = []
+        func done() {
+            if outer.count >= 3 {
+                let c = clipPoly(outer)
+                if c.count >= 3 { emit(code, c, tile, &out) }
+            }
+            outer = []
+        }
+        for l in rings {
+            let a = area(l)
+            if a > 0 || outer.isEmpty {
+                done()
+                outer = l
+            } else if abs(a) > 0.0003, let f = outer.first, let h = l.first {       // lo > ~1700 m2 (o z14 ~2,4 km)
+                outer.append(f)
+                outer.append(contentsOf: l)
+                outer.append(h)
+            }
+        }
+        done()
+    }
+
+    private static func emit(_ cls: UInt8, _ p: [(Double, Double)], _ tile: TileID, _ out: inout [TileShape]) {
+        var lon: [Double] = [], lat: [Double] = []
+        lon.reserveCapacity(p.count); lat.reserveCapacity(p.count)
+        for q in p {
+            let g = tile.lonLat(q.0, q.1)
+            lon.append(g.0); lat.append(g.1)
+        }
+        out.append(TileShape(cls: cls, lon: lon, lat: lat))
+    }
+
+    /// Loai duong OpenMapTiles -> cap duong cua board; nil = khong ve.
+    static func roadClass(_ cls: String, _ sub: String, _ service: String, _ ramp: Bool) -> UInt8? {
+        switch cls {
+        case "motorway", "trunk": return ramp ? 3 : 4
+        case "primary", "secondary": return ramp ? 2 : 3
+        case "tertiary": return 2
+        case "minor", "busway": return 1
+        case "service": return service == "parking_aisle" || service == "driveway" || service == "drive-through" ? nil : 0
+        case "track": return 0
+        case "path": return sub == "path" || sub == "pedestrian" || sub.isEmpty ? 0 : nil     // bo via he, bac thang, duong xe dap rieng
+        default: return nil                                                                    // duong sat, pha, duong dang thi cong...
+        }
+    }
+
+    private static func area(_ p: [(Double, Double)]) -> Double {
+        var a = 0.0, q = p[p.count - 1]
+        for r in p { a += q.0 * r.1 - r.0 * q.1; q = r }
+        return a / 2
+    }
+
+    /// Cat theo dung bien o (du lieu MVT thua ra ngoai mot dai dem, de nguyen thi hai o canh nhau ve trung).
+    static func clipLine(_ p: [(Double, Double)]) -> [[(Double, Double)]] {
+        var out: [[(Double, Double)]] = [], cur: [(Double, Double)] = []
+        for i in 0..<(p.count - 1) {
+            guard let (a, b, full) = clipSeg(p[i], p[i + 1], 0, 0, 1, 1) else {
+                if cur.count > 1 { out.append(cur) }
+                cur = []
+                continue
+            }
+            if cur.isEmpty { cur.append(a) }
+            cur.append(b)
+            if !full {                          // doan ra khoi o: ngat net
+                if cur.count > 1 { out.append(cur) }
+                cur = []
+            }
+        }
+        if cur.count > 1 { out.append(cur) }
+        return out
+    }
+    /// Liang-Barsky. full = dau cuoi khong bi cat.
+    static func clipSeg(_ a: (Double, Double), _ b: (Double, Double), _ x0: Double, _ y0: Double, _ x1: Double, _ y1: Double)
+        -> ((Double, Double), (Double, Double), Bool)? {
+        let dx = b.0 - a.0, dy = b.1 - a.1
+        var t0 = 0.0, t1 = 1.0
+        for (p, q) in [(-dx, a.0 - x0), (dx, x1 - a.0), (-dy, a.1 - y0), (dy, y1 - a.1)] {
+            if p == 0 {
+                if q < 0 { return nil }
+            } else {
+                let t = q / p
+                if p < 0 { if t > t1 { return nil }; if t > t0 { t0 = t } }
+                else { if t < t0 { return nil }; if t < t1 { t1 = t } }
+            }
+        }
+        if t1 - t0 <= 0 { return nil }
+        return ((a.0 + dx * t0, a.1 + dy * t0), t1 >= 1 ? b : (a.0 + dx * t1, a.1 + dy * t1), t1 >= 1)
+    }
+    private static func clipPoly(_ p: [(Double, Double)]) -> [(Double, Double)] {
+        // chom ra 0,0008 o (~2 m) de khong ho khe giua hai o canh nhau
+        CellBuilder.clipPolygon(p.map { Vec2($0.0, $0.1) }, 0, 0, 1.0008, 1.0008).map { ($0.x, $0.y) }
+    }
+}

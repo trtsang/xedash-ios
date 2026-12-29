@@ -193,6 +193,20 @@ final class SideRoadStore {
         }
     }
 
+    /// Du lieu dang co, doi sang dang cua giao thuc 3 (nguon du phong khi khong tai duoc o vector). nil = chua co gi.
+    func shapes() -> (list: [TileShape], center: CLLocationCoordinate2D, radius: Double)? {
+        lock.lock(); defer { lock.unlock() }
+        guard let c = center, !(ways.isEmpty && waters.isEmpty) else { return nil }
+        var out: [TileShape] = []
+        out.reserveCapacity(ways.count + waters.count)
+        for w in ways {
+            let cls: UInt8 = w.weight >= 2.2 ? 4 : (w.weight >= 1.7 ? 3 : (w.weight >= 1.4 ? 2 : (w.weight >= 1.1 ? 1 : 0)))
+            out.append(TileShape(cls: cls, lon: w.pts.map { $0.longitude }, lat: w.pts.map { $0.latitude }))
+        }
+        for r in waters { out.append(TileShape(cls: 8, lon: r.map { $0.longitude }, lat: r.map { $0.latitude })) }
+        return (out, c, radius)
+    }
+
     func reset() {
         lock.lock()
         defer { lock.unlock() }

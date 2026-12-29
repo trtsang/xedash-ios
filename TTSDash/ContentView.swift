@@ -239,11 +239,11 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 6) {
             if let p = nav.packet {
                 HStack(spacing: 14) {
-                    Image(systemName: p.turn.symbol).font(.system(size: 44, weight: .bold))
+                    Image(systemName: p.kind.symbol).font(.system(size: 44, weight: .bold))
                         .frame(width: 56)
                     VStack(alignment: .leading) {
                         Text(distanceText(Double(p.distanceToTurn))).font(.system(size: 30, weight: .bold))
-                        Text(p.turn.label).font(.subheadline).foregroundStyle(.secondary)
+                        Text(p.kind.label(exitNo: p.exitNo)).font(.subheadline).foregroundStyle(.secondary)
                     }
                     Spacer()
                     VStack(alignment: .trailing) {
@@ -263,6 +263,9 @@ struct ContentView: View {
                 Divider()
                 Text(statusLine)
                     .font(.caption2).foregroundStyle(.secondary)
+                if !nav.boardMap.isEmpty {
+                    Text(Lf("Bản đồ trên board: %@", nav.boardMap)).font(.caption2).foregroundStyle(.secondary)
+                }
                 Text(verbatim: "RAM \(MemInfo.footprintMB()) MB")
                     .font(.caption2).foregroundStyle(.secondary)
                 if let d = nav.lastSent {

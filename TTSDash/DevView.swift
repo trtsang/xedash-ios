@@ -55,6 +55,28 @@ struct DevView: View {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
+                        Text("Bù trễ GPS")
+                        Spacer()
+                        Text(String(format: "%.2f s", dev.gpsLead)).bold().monospacedDigit()
+                    }
+                    Slider(value: $dev.gpsLead, in: 0...1.5, step: 0.05)
+                    HStack {
+                        ForEach([0.0, 0.25, 0.5, 0.75, 1.0], id: \.self) { v in
+                            Button(String(format: "%.2f", v)) { dev.gpsLead = v }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+                    }
+                }
+            } header: {
+                Text("Vị trí trên bản đồ của board")
+            } footer: {
+                Text("Mũi tên xe trên board chạy chậm hơn thực tế (qua chỗ rẽ rồi mà bản đồ chưa tới) thì tăng lên; chạy trước thực tế thì giảm xuống. Áp dụng ngay khi đang chạy. Cần firmware 0.31 trở lên.")
+            }
+
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
                         Text("Tần số gửi bản đồ")
                         Spacer()
                         Text("\(Int(dev.mapHz)) lần/giây").bold().monospacedDigit()
@@ -71,7 +93,7 @@ struct DevView: View {
             } header: {
                 Text("Tốc độ gửi dữ liệu")
             } footer: {
-                Text("Mặc định 10 lần/giây. Khi Bluetooth bị nghẽn app tự bỏ khung cũ (số khung bị bỏ có trong log NAV). Đổi tần số có hiệu lực từ lần bắt đầu dẫn đường kế tiếp.")
+                Text("Chỉ dùng cho board firmware cũ hơn 0.31 và bản giả lập trên máy tính (firmware mới tự vẽ bản đồ, app chỉ gửi vị trí). Mặc định 10 lần/giây. Khi Bluetooth bị nghẽn app tự bỏ khung cũ (số khung bị bỏ có trong log NAV). Đổi tần số có hiệu lực từ lần bắt đầu dẫn đường kế tiếp.")
             }
 
             Section {
@@ -111,6 +133,7 @@ struct DevView: View {
                 row("Gói đã gửi", "\(nav.sentCount)")
                 row("Đường nhánh OSM", "\(nav.sideRoadCount)" + (nav.sideStatus.isEmpty ? "" : " – lỗi: \(nav.sideStatus)"))
                 row("Điểm bản đồ", "\(nav.mapPointCount)")
+                row("Bản đồ trên board", nav.boardMap.isEmpty ? "–" : nav.boardMap)
                 row("RAM app đang dùng", "\(MemInfo.footprintMB()) MB")
                 row("Chạy nền / quyền vị trí", bgText)
                 row("Chuyến đi đã lưu", TripStore.load() != nil ? "có (tự khôi phục nếu app bị tắt)" : "không")

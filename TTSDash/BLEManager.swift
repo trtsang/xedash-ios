@@ -108,9 +108,17 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private let lastBoardKey = "lastBoardID"
     private let lastBoardNameKey = "lastBoardName"
 
-    /// Phien ban giao thuc ban do board bao qua ACTION 0x05: 1 = cu (gui duong nhanh moi khung), 2 = tap duong nhanh thua o he truc neo.
-    /// Mac dinh 1 cho toi khi board bao (board cu khong bao). Dat lai 1 moi lan ket noi / mat ket noi.
-    private(set) var boardProto = 1
+    /// Phien ban giao thuc ban do board bao qua ACTION 0x05: 1 = cu (gui duong nhanh moi khung), 2 = tap duong nhanh thua o he truc neo,
+    /// 3 = board tu giu ca tuyen + ban do va tu dan duong (firmware v0.31+), app chi gui vi tri.
+    /// 0 = chua biet (chua noi, hoac vua noi xong va board chua kip bao). Firmware rat cu khong bao gi: sau 3 giay coi la 1.
+    private(set) var boardProto = 0
+    /// Giao thuc 3: Navigator cung cap goi ke tiep moi khi Bluetooth con cho trong (tham so = so byte toi da), nho vay vi tri moi nhat
+    /// khong bao gio phai xep hang sau ban do.
+    var navPull: ((Int) -> Data?)?
+    /// Board vua bao phien ban giao thuc / tra loi goi giao thuc 3 (loai, ma, ket qua, chi tiet) / mat ket noi.
+    var onProto: ((Int) -> Void)?
+    var onNavAck: ((UInt8, UInt8, UInt8, UInt8) -> Void)?
+    var onNavLinkLost: (() -> Void)?
     /// Tang 1 moi lan hang doi Bluetooth bi bo bot (nghen / mat ket noi). Giao thuc 2 chi gui tap duong nhanh thua, goi cua tap co the
     /// nam trong so bi bo -> Navigator thay so nay doi thi gui lai tap.
     private(set) var dropEpoch = 0
@@ -324,7 +332,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: lastBoardKey)
         boardName = peripheral.name ?? "TTS Dash"
         if let n = peripheral.name, !n.isEmpty { UserDefaults.standard.set(n, forKey: lastBoardNameKey) }
-        boardProto = 1
+        boardProto = 0
         resetFlags()
         ancsAuthorized = peripheral.ancsAuthorized
         AppLog.shared.add("BLE", "đã kết nối \(boardName) (\(RunState.background ? "chạy nền" : "đang mở"))")
@@ -350,7 +358,6 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard peripheral === self.peripheral else { return }
-        boardProto = 1
         resetFlags()
         AppLog.shared.add("BLE", "MẤT KẾT NỐI board (\(RunState.background ? "chạy nền" : "đang mở")): \(error?.localizedDescription ?? "không có lỗi")")
         disarmWatchdog()
@@ -366,6 +373,9 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
     /// Bo hang doi anh bia + bao cho bo tim anh de quen phien cu (board moi ket noi lai se bao lai bai dang phat).
     private func endSession() {
+        boardProto = 0
+        pending.removeAll()
+        onNavLinkLost?()
         artQueue.removeAll()
         wallAbort(L("Mất kết nối với board."))
         onSessionEnded?()
@@ -631,6 +641,12 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 AppLog.shared.add("BLE", "đã xác thực, sẵn sàng (\(boardName))")
                 subscribeAction(peripheral)
                 startTimeSync()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                    guard let self = self, self.link == .ready, self.boardProto == 0 else { return }
+                    AppLog.shared.add("BLE", "board không báo giao thức bản đồ (firmware rất cũ): dùng giao thức 1")
+                    self.boardProto = 1
+                    self.onProto?(1)
+                }
             }
         } else if link == .authenticating {
             disarmWatchdog()
@@ -761,8 +777,11 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         } else if code == 0x08 && b.count >= 2 {
             applyWallResult(b[1])
         } else if code == 0x05 && b.count >= 2 {
-            boardProto = Int(b[1])
-            AppLog.shared.add("BLE", "board dùng giao thức bản đồ \(boardProto)" + (boardProto >= 2 ? " (gửi đường nhánh thưa, board tự dịch chuyển)" : ""))
+            boardProto = max(1, Int(b[1]))
+            AppLog.shared.add("BLE", "board dùng giao thức bản đồ \(boardProto)" + (boardProto >= 3 ? " (board tự giữ tuyến + bản đồ, app chỉ gửi vị trí)" : (boardProto == 2 ? " (gửi đường nhánh thưa, board tự dịch chuyển)" : "")))
+            onProto?(boardProto)
+        } else if code == 0x09 && b.count >= 5 {
+            onNavAck?(b[1], b[2], b[3], b[4])
         }
     }
 
@@ -1061,11 +1080,23 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     }
 
     private func flushPending(_ p: CBPeripheral, _ c: CBCharacteristic) {
-        while let d = pending.first, p.canSendWriteWithoutResponse {
-            p.writeValue(d, for: c, type: .withoutResponse)
-            pending.removeFirst()
+        while p.canSendWriteWithoutResponse {
+            if let d = pending.first {
+                p.writeValue(d, for: c, type: .withoutResponse)
+                pending.removeFirst()
+            } else if boardProto >= 3, link == .ready, let d = navPull?(maxWrite) {
+                p.writeValue(d, for: c, type: .withoutResponse)
+            } else {
+                break
+            }
             statWrites += 1
         }
+    }
+
+    /// Navigator co goi moi (vi tri vua do, tuyen moi, o ban do vua dung xong): day di ngay neu Bluetooth con cho.
+    func pumpNav() {
+        guard link == .ready, let p = peripheral, let c = navChar else { return }
+        flushPending(p, c)
     }
 
     // Thong ke cho nhat ky chan doan (Navigator.heartbeat goi moi 30 giay)

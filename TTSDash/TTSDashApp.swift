@@ -45,6 +45,12 @@ final class AppCore {
         nav.extraStats = { ble.takeStats() }
         nav.dropEpochProvider = { ble.dropEpoch }
         nav.protoProvider = { wifi.isReady ? 1 : ble.boardProto }   // Wi-Fi toi may tinh gia lap: luon giao thuc 1
+        nav.legacyLink = { wifi.isReady || (ble.link == .ready && (ble.boardProto == 1 || ble.boardProto == 2)) }
+        nav.onKick = { ble.pumpNav() }
+        ble.navPull = { nav.nextBoardPacket(maxWrite: $0) }
+        ble.onProto = { nav.boardConnected(proto: $0) }
+        ble.onNavAck = { nav.boardAck(kind: $0, id: $1, status: $2, detail: $3) }
+        ble.onNavLinkLost = { nav.boardDisconnected() }
         nav.setBackground(background)
         // Anh bia nhac: board bao ten bai, app tim anh tren internet roi gui xuong board
         let art = ArtworkFetcher.shared

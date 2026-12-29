@@ -131,3 +131,13 @@ chỉ app mới kích hoạt bước đó (khi gửi mật khẩu) nên iPhone �
   không phải đợi board. Tắt được trong Dev mode ("Yêu cầu iPhone ghép đôi khi nối board") nếu gặp lỗi ghép đôi.
 - Tìm board mà iOS đang giữ kết nối hệ thống chắc hơn: hỏi thêm theo dịch vụ chung (1800 / 1801 / 180A), lọc theo id đã lưu, tên đã lưu hoặc tên bắt đầu bằng "tts".
 - Nhật ký ghi lại trạng thái nhạc / tin nhắn board báo và việc iPhone cho / không cho chia sẻ thông báo.
+
+## Bản 0.16.0: chỉ đường làm lại (cần firmware board v0.31 để có đủ)
+
+- Sửa lỗi gốc của lời báo rẽ: MapKit ghi lời chỉ dẫn cho CUỐI mỗi bước, app cũ hiểu là đầu bước nên tới ngã rẽ nào cũng hiện lời của ngã rẽ sau. Bản này đặt đúng chỗ, mỗi tuyến tự đối chiếu lời "trái/phải" với hình dạng tuyến và ghi kết quả vào nhật ký (`TUYEN ... lời chỉ dẫn khớp chỗ rẽ trên bản đồ 7/7`). Board firmware cũ cũng được sửa phần này.
+- Giao thức 3 (thư mục `TTSDash/Nav3`): app gửi cả tuyến + bản đồ quanh tuyến xuống board một lần, sau đó mỗi lần GPS chỉ gửi 1 gói 25 byte. Board tự vẽ mượt và tự đếm khoảng cách tới chỗ rẽ. App chạy nền nhẹ hơn nhiều (2 nhịp/giây thay vì 10).
+- Bản đồ nền lấy từ OpenFreeMap (ô vector, © OpenMapTiles, dữ liệu © OpenStreetMap), tải trước dọc cả tuyến và giữ trên máy; máy chủ lỗi thì dùng Overpass như cũ.
+- Rời tuyến: biết sau khoảng 3 lần GPS (trước đây phải lệch 60 m trong 4 giây), hỏi đường từ điểm phía trước xe, đi ngược chiều thì báo quay đầu.
+- Tới nơi 45 giây thì tự dừng dẫn đường (GPS không chạy ngầm).
+- Dev mode: chỉnh "Bù trễ GPS" (mặc định 0,25 giây).
+- Kiểm tra logic không cần Mac: `bash Tests/nav3/run.sh` (đặt `SWIFTC=` nếu swiftc không nằm trong PATH).

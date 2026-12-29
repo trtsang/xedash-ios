@@ -1,0 +1,283 @@
+// Kiem tra logic chi duong (thu muc TTSDash/Nav3) khong can may anh / Xcode: bash Tests/nav3/run.sh
+import Foundation
+
+var fails = 0, checks = 0
+func check(_ ok: Bool, _ what: @autoclosure () -> String, line: Int = #line) {
+    checks += 1
+    if !ok { fails += 1; print("  SAI (dong \(line)): \(what())") }
+}
+struct Rng {
+    var s: UInt64
+    mutating func u() -> Double { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return Double(s >> 11) / 9007199254740992.0 }
+}
+
+// MARK: 1. Doc loi chi dan (tieng Viet / tieng Anh)
+do {
+    typealias K = TurnText.Parsed.Kind
+    let cases: [(String, K, Int, String)] = [
+        ("Rẽ phải vào Đường Nguyễn Huệ", .right, 0, "Nguyễn Huệ"),
+        ("Rẽ trái vào Lê Lợi", .left, 0, "Lê Lợi"),
+        ("Rẽ trái", .left, 0, ""),
+        ("Tại ngã tư, rẽ phải vào Đường Lê Lợi", .right, 0, "Lê Lợi"),
+        ("Rẽ phải vào Hẻm 51 Lê Trọng Tấn", .right, 0, "Hẻm 51 Lê Trọng Tấn"),
+        ("Rẽ phải vào Đường số 7", .right, 0, "Đường số 7"),
+        ("Rẽ phải vào Đường 3 Tháng 2", .right, 0, "Đường 3 Tháng 2"),
+        ("Rẽ phải vào Đường D2", .right, 0, "Đường D2"),
+        ("Rẽ nhẹ sang trái vào Quốc lộ 1A", .slightLeft, 0, "QL1A"),
+        ("Đi chếch sang phải vào Đường Võ Văn Kiệt về hướng Quận 1", .slightRight, 0, "Võ Văn Kiệt"),
+        ("Giữ bên phải để vào Cầu Sài Gòn", .keepRight, 0, "Cầu Sài Gòn"),
+        ("Đi theo nhánh bên trái", .keepLeft, 0, ""),
+        ("Quay đầu xe", .uTurn, 0, ""),
+        ("Quay đầu tại Đường Trường Chinh", .uTurn, 0, ""),
+        ("Tại vòng xuyến, đi theo lối ra thứ hai vào Đường Phạm Ngũ Lão", .roundabout, 2, "Phạm Ngũ Lão"),
+        ("Tại bùng binh, đi theo lối ra thứ nhất", .roundabout, 1, ""),
+        ("Ở vòng xoay, đi lối ra thứ 3 vào Đường Ba Tháng Hai", .roundabout, 3, "Ba Tháng Hai"),
+        ("Đi tới vòng xuyến", .roundabout, 0, ""),
+        ("Tiếp tục đi trên Đường Cách Mạng Tháng Tám", .straight, 0, "Cách Mạng Tháng Tám"),
+        ("Tiếp tục theo Xa lộ Hà Nội", .straight, 0, "Xa lộ Hà Nội"),
+        ("Đi thẳng", .straight, 0, ""),
+        ("Điểm đến ở bên phải bạn", .arriveRight, 0, ""),
+        ("Điểm đến của bạn nằm bên trái", .arriveLeft, 0, ""),
+        ("Đến điểm đến của bạn", .arrive, 0, ""),
+        ("Rẽ phải vào Đường Trần Hưng Đạo, bên phải", .right, 0, "Trần Hưng Đạo"),
+        ("Turn right onto Nguyen Hue Boulevard", .right, 0, "Nguyen Hue Boulevard"),
+        ("Turn left on Le Loi", .left, 0, "Le Loi"),
+        ("Take a slight right onto Highway 1", .slightRight, 0, "Highway 1"),
+        ("Keep left to merge onto Vo Nguyen Giap toward Thu Duc", .keepLeft, 0, "Vo Nguyen Giap"),
+        ("Make a U-turn at Truong Chinh", .uTurn, 0, ""),
+        ("At the roundabout, take the second exit onto Pham Ngu Lao", .roundabout, 2, "Pham Ngu Lao"),
+        ("At the roundabout, take the 3rd exit", .roundabout, 3, ""),
+        ("At the roundabout, take exit 4 onto DT743", .roundabout, 4, "DT743"),
+        ("Continue on Cach Mang Thang Tam", .straight, 0, "Cach Mang Thang Tam"),
+        ("The destination is on your right", .arriveRight, 0, ""),
+        ("Arrive at the destination", .arrive, 0, ""),
+        ("", .unknown, 0, ""),
+    ]
+    for (t, k, n, st) in cases {
+        let r = TurnText.parse(t)
+        check(r.kind == k && r.exitNo == n && r.street == st, "\"\(t)\" -> \(r.kind) \(r.exitNo) \"\(r.street)\", can \(k) \(n) \"\(st)\"")
+        // chu to hop roi (NFD) phai ra cung ket qua
+        let d = TurnText.parse(t.decomposedStringWithCanonicalMapping)
+        check(d == r, "NFD \"\(t)\"")
+    }
+    // muc do re theo goc do tren tuyen
+    let R = TurnText.parse("Rẽ phải vào A"), S = TurnText.parse("Tiếp tục trên A"), U = TurnText.parse("")
+    check(TurnText.classify(R, angle: 88) == .right && TurnText.classify(R, angle: 140) == .sharpRight && TurnText.classify(R, angle: 20) == .right, "goc re phai")
+    check(TurnText.classify(R, angle: -30) == .right, "loi chi dan quyet dinh ben re")
+    check(TurnText.classify(S, angle: 10) == nil && TurnText.classify(S, angle: -80) == .left, "di thang")
+    check(TurnText.classify(U, angle: 5) == nil && TurnText.classify(U, angle: 40) == .slightRight && TurnText.classify(U, angle: -90) == .left && TurnText.classify(U, angle: -175) == .uTurn, "khong co chu")
+}
+
+// MARK: 1b. MapKit ghi loi chi dan cho CUOI moi buoc. Toa do lay tu vi du trong tai lieu Apple Maps Server API (GET /v1/directions, tuyen "4th St")
+do {
+    let paths: [[(Double, Double)]] = [
+        [(37.7856, -122.401214)],
+        [(37.7856, -122.401214), (37.785801, -122.401471), (37.785831, -122.401509)],
+        [(37.785831, -122.401509), (37.786005, -122.401285), (37.786346, -122.400838), (37.78699, -122.400029), (37.78702, -122.39999)],
+        [(37.78702, -122.39999), (37.786642, -122.399515), (37.786247, -122.399017), (37.786214, -122.398975)],
+        [(37.786214, -122.398975), (37.785894, -122.399378), (37.785029, -122.40049), (37.78385, -122.401977), (37.783247, -122.402741)],
+        [(37.783247, -122.402741), (37.782702, -122.402001), (37.782045, -122.401162), (37.780806, -122.399633), (37.780424, -122.399139)],
+        [(37.780424, -122.399139), (37.780349, -122.39914), (37.780322, -122.399118), (37.779613, -122.398242), (37.779525, -122.398136)],
+        [(37.779525, -122.398136), (37.779083, -122.397609), (37.777681, -122.395824), (37.776182, -122.393998), (37.775503, -122.393056)],
+    ]
+    let texts = ["", "Turn right onto Minna St", "Turn right onto New Montgomery St", "Turn right onto Howard St", "Turn left onto 4th St", "Keep right onto 4th St", "Keep right onto 4th St", "The destination is on your right"]
+    let f = EnuFrame(lat: 37.7856, lon: -122.401214)
+    var p: [Vec2] = [], ends: [Int] = []
+    for s in paths { for (la, lo) in s { let q = Vec2(f.x(lo), f.y(la)); if let l = p.last, Poly.dist(l, q) < 0.5 { continue }; p.append(q) }; ends.append(p.count - 1) }
+    let r = TurnText.place(points: p, ends: ends, texts: texts, lengths: [0, 37, 188, 127, 468, 446, 136, 633])
+    check(r.atEnd == 4 && r.total == 4 && r.atStart < 4, "khop cuoi buoc \(r.atEnd)/\(r.total), dau buoc \(r.atStart)")
+    let m = TurnText.maneuvers(points: p, steps: r.steps, destination: "Library")
+    check(m.map { $0.type } == [.right, .right, .right, .left, .keepRight, .keepRight, .arriveRight], "\(m.map { $0.type })")
+    check(m.map { $0.name } == ["Minna St", "New Montgomery St", "Howard St", "4th St", "4th St", "4th St", "Library"], "\(m.map { $0.name })")
+    let n = Nav3Route(points: p, mans: m, totalM: 2033, timeS: 506)!
+    // quang duong toi tung cho re = tong chieu dai cac buoc truoc do (so cua Apple)
+    let want = [37.0, 225, 352, 820, 1266, 1402, 2035]
+    for (k, w) in want.enumerated() { let s = n.s[n.mans[k].index]; check(abs(s - w) < 12, "cho re \(k) o \(s) m, Apple noi \(w)") }
+    check(abs(m[0].angle - 88) < 15 && abs(m[3].angle + 90) < 15, "goc re \(m.map { $0.angle })")
+    // neu mot ngay Apple doi sang ghi o dau buoc thi tu nhan ra
+    let z = TurnText.place(points: p, ends: ends, texts: [""] + texts.dropLast(), lengths: [0, 37, 188, 127, 468, 446, 136, 633])
+    check(z.atStart == 4 && z.steps[2].index == ends[1] && z.steps[2].text == texts[1], "tu nhan ra dau buoc: \(z.atEnd) \(z.atStart)")
+}
+
+// MARK: 2. Tuyen + bam tuyen
+do {
+    let f = EnuFrame(lat: 10.7769, lon: 106.7009)
+    check(abs(f.x(106.7109) - 1093.4) < 1.5 && abs(f.y(10.7869) - 1106.0) < 1.5, "he phang \(f.x(106.7109)) \(f.y(10.7869))")
+    // hinh chu U: di len 500 m, sang phai 40 m, quay xuong 500 m (hai chieu cua cung mot duong lon)
+    let p = [Vec2(0, 0), Vec2(0, 250), Vec2(0, 500), Vec2(20, 512), Vec2(40, 500), Vec2(40, 250), Vec2(40, 0)]
+    let r = Nav3Route(points: p, mans: [Nav3Man(index: 3, type: .uTurn, name: "X"), Nav3Man(index: 6, type: .arrive, name: "Y")], totalM: 1050, timeS: 100)!
+    check(r.mans.count == 2 && r.mans[1].index == r.x.count - 1 && abs(r.length - (500 + 2 * (400.0 + 144).squareRoot() + 500)) < 0.2, "do dai \(r.length)")
+    // GPS o giua hai chieu, lech ve phia chieu kia: huong chay quyet dinh
+    let up = r.match(x: 22, y: 200, course: 0, speed: 10, near: nil), down = r.match(x: 18, y: 200, course: 180, speed: 10, near: nil)
+    check(abs(up.s - 200) < 2 && abs(down.s - (500 + 2 * (400.0 + 144).squareRoot() + 300)) < 2, "bam dung chieu \(up.s) \(down.s)")
+    // dang o s = 200 thi khong nhay sang chieu ve du GPS troi
+    let near = r.match(x: 25, y: 205, course: nil, speed: 0, near: 200)
+    check(abs(near.s - 205) < 2, "khong nhay chieu \(near.s)")
+    // lech tuyen: re nham o y = 250, di ngang ra ngoai
+    var t = RouteTracker()
+    var when = -1.0
+    for i in 0..<25 { t.update(r, x: 0, y: Double(i) * 10, accuracy: 6, course: 0, speed: 10) }
+    check(t.onRoute && !t.offRoute && abs((t.s ?? 0) - 240) < 2, "dang tren tuyen")
+    for i in 1..<20 { t.update(r, x: -Double(i) * 10, y: 250, accuracy: 6, course: 270, speed: 10); if t.offRoute && when < 0 { when = Double(i) } }
+    check(when > 0 && when <= 6, "bao lech sau \(when) giay")
+    // mot lan GPS le loi 80 m: khong bao lech
+    var g = RouteTracker()
+    for i in 0..<10 { g.update(r, x: i == 5 ? 80 : 2, y: Double(i) * 10, accuracy: 8, course: 0, speed: 10); check(!g.offRoute, "bao lech oan") }
+    // di nguoc chieu tuyen
+    var w = RouteTracker()
+    for i in 0..<8 { w.update(r, x: 0, y: 300 - Double(i) * 10, accuracy: 6, course: 180, speed: 10) }
+    check(w.offRoute, "nguoc chieu")
+    // tuyen rat dai: van gon trong gioi han va giu du cho re
+    var rng = Rng(s: 7), q = [Vec2(0, 0)], h = 0.0
+    var ms: [Nav3Man] = []
+    for i in 1..<60_000 {
+        h += (rng.u() - 0.5) * 0.3
+        q.append(Vec2(q[i - 1].x + sin(h) * 9, q[i - 1].y + cos(h) * 9))
+        if i % 300 == 0 { ms.append(Nav3Man(index: i, type: .left, name: "Đường số \(i)")) }
+    }
+    ms.append(Nav3Man(index: q.count - 1, type: .arrive, name: "Đích"))
+    let t0 = Date()
+    let big = Nav3Route(points: q, mans: ms, totalM: 540_000, timeS: 30_000)!
+    check(big.blob.count <= 40_000 && big.mans.count == ms.count && big.mans.last!.index == big.x.count - 1, "tuyen dai: \(big.blob.count) B, \(big.mans.count) cho re")
+    check(Nav3Wire.route(session: 1, id: 1, blob: big.blob, maxWrite: 182) != nil, "tuyen dai cat duoc goi")
+    print(String(format: "tuyen 540 km: %d diem -> %d, %d B, %.0f ms", q.count, big.x.count, big.blob.count, Date().timeIntervalSince(t0) * 1000))
+    check(Nav3Route(points: [Vec2(1, 1)], mans: [], totalM: 0, timeS: 0) == nil, "tuyen 1 diem")
+    check(Nav3Route.utf8Prefix("Đường Nguyễn Thị Minh Khai nối dài qua khu dân cư số mười hai", 60).count <= 60, "cat ten")
+    check(String(decoding: Nav3Route.utf8Prefix("e\u{302}\u{301}", 60), as: UTF8.self).unicodeScalars.count == 1, "ten phai dang dung san")
+}
+
+// MARK: 3. O ban do khu dan cu day dac
+do {
+    let f = EnuFrame(lat: 10.8, lon: 106.65)
+    var rng = Rng(s: 21), feats: [TileShape] = []
+    func add(_ c: UInt8, _ p: [Vec2]) { feats.append(TileShape(cls: c, lon: p.map { f.lon($0.x) }, lat: p.map { f.lat($0.y) })) }
+    for i in 0..<60 {                                   // luoi hem ngoan ngoeo trong 1,5 x 1,5 km
+        let c = -500 + Double(i) * 25
+        var a: [Vec2] = [], b: [Vec2] = []
+        for k in 0..<100 { let t = -500 + Double(k) * 15; a.append(Vec2(t, c + rng.u() * 5)); b.append(Vec2(c + rng.u() * 5, t)) }
+        add(i % 12 == 0 ? 3 : (i % 4 == 0 ? 2 : (i % 2 == 0 ? 1 : 0)), a); add(i % 10 == 0 ? 2 : (i % 2 == 0 ? 1 : 0), b)
+    }
+    add(8, [Vec2(-600, -600), Vec2(1200, -600), Vec2(1200, 1200), Vec2(-600, 1200)])       // ca vung la nuoc
+    let t0 = Date()
+    let b = CellBuilder.build(CellID(x: 0, y: 0), features: feats, frame: f)!
+    check(b.count <= 5200, "o day dac \(b.count) B")
+    print(String(format: "o day dac nhat: %d B, dung trong %.0f ms", b.count, Date().timeIntervalSince(t0) * 1000))
+    check(CellBuilder.build(CellID(x: 40, y: 40), features: feats, frame: f) == nil, "o trong")
+    let wr = Nav3Wire.tile(session: 1, slot: 63, gen: 9, blob: b, maxWrite: 182)!
+    check(wr.allSatisfy { $0.count <= 182 } && wr.map { $0.count - 6 }.reduce(0, +) == b.count, "cat goi")
+}
+
+// MARK: 4. Dieu phoi gui: vi tri luon di truoc, phien moi, tuyen thay giua chung
+do {
+    let l = Nav3Link()
+    check(l.pull(now: 0, maxWrite: 182) == nil, "chua dan duong")
+    let fr = EnuFrame(lat: 10, lon: 106)
+    let r = Nav3Route(points: (0..<200).map { Vec2(Double($0) * 7, ($0 % 2 == 0) ? 0 : 30) }, mans: [Nav3Man(index: 199, type: .arrive)], totalM: 1, timeS: 1)!
+    let blob = [UInt8](repeating: 1, count: 900)
+    l.cellProvider = { $0.x == 0 ? .ready(blob, version: 1) : .empty }
+    l.start(origin: fr)
+    l.setRoute(r)
+    l.setWanted([CellID(x: 0, y: 0), CellID(x: 1, y: 0), CellID(x: 0, y: 1)])
+    let s = l.pull(now: 0, maxWrite: 182)!
+    check(s[0] == 0x20 && s.count == 10 && l.pull(now: 0.1, maxWrite: 182) == nil && l.pull(now: 1, maxWrite: 182)?[0] == 0x20, "mo phien, cho tra loi, thu lai")
+    l.onAck(kind: 4, id: s[1], status: 0, detail: 0, now: 1)
+    check(l.pull(now: 1, maxWrite: 182) == nil, "chua cap luot thi khong gui ban do")
+    var fx = Nav3Fix(); fx.flags = 7; fx.routeId = l.currentRouteId; fx.validAt = 0.5
+    l.setFix(fx)
+    let p = l.pull(now: 1.5, maxWrite: 182)!
+    check(p[0] == 0x24 && p.count == 25 && p[3] & 1 == 0 && Int(p[5]) | Int(p[6]) << 8 == 1250, "vi tri khi board chua co tuyen: khong bam tuyen, tuoi dung")
+    l.grant(60)
+    var seen: [UInt8] = []
+    while let q = l.pull(now: 2, maxWrite: 182) { seen.append(q[0]); if seen.count == 2 { l.setFix(fx) } }
+    let fixAt = seen.firstIndex(of: 0x24)
+    check(fixAt == 2, "vi tri chen ngang giua luc gui tuyen (\(fixAt ?? -1))")
+    check(seen.filter { $0 == 0x21 }.count == (r.blob.count + 176) / 177 && seen.filter { $0 == 0x22 }.count == 2 * ((900 + 175) / 176), "du goi tuyen + 2 o, o trong khong gui: \(seen.count)")
+    l.onAck(kind: 1, id: l.currentRouteId, status: 1, detail: 0, now: 2)
+    l.setFix(fx)
+    check(l.pull(now: 2.1, maxWrite: 182)![3] & 1 == 1 && l.routeReady, "co tuyen roi thi bam tuyen")
+    l.onAck(kind: 2, id: 0, status: 1, detail: 1, now: 2.2)
+    l.grant(60)
+    check(l.pull(now: 3, maxWrite: 182) == nil, "o thu hai con cho xac nhan")
+    check(l.pull(now: 6.5, maxWrite: 182)?[0] == 0x22, "qua 4 giay khong xac nhan thi gui lai")
+    l.onAck(kind: 3, id: 9, status: 0, detail: 0, now: 7)
+    check(l.pull(now: 7, maxWrite: 182)?[0] == 0x20 && l.ackedRouteId == 0, "board khoi dong lai: mo phien lai")
+    l.stop()
+    check(l.pull(now: 8, maxWrite: 182) == nil && !l.active, "dung")
+}
+
+// MARK: 5. Chon o quanh xe
+do {
+    let p = (0..<300).map { Vec2(100 + Double($0) * 50, 100 + sin(Double($0) / 9) * 300) }
+    let r = Nav3Route(points: p, mans: [], totalM: 15_000, timeS: 900)!
+    let c = Nav3Link.cells(around: p[0], route: r, s: 0)
+    check(c.count > 30 && c.count <= Nav3Wire.slots && Set(c).count == c.count && c[0] == CellID.containing(p[0]), "\(c.count) o, dau tien \(c[0])")
+    let far = c.last!                                  // o xa nhat van la o doc tuyen phia truoc, khong phai phia sau
+    check(far.x > 10, "o xa nhat \(far)")
+    // thanh pho cheo goc: khong vuot qua so ngan nho tren board
+    let z = Nav3Route(points: (0..<400).map { Vec2(Double($0) * 40, Double($0) * 40) }, mans: [], totalM: 22_000, timeS: 900)!
+    check(Nav3Link.cells(around: Vec2(0, 0), route: z, s: 0, ahead: 40_000).count == Nav3Wire.slots, "cat dung 64 o")
+    let near = Set(c.prefix(12))
+    check(near.contains(CellID(x: 0, y: 0)) && near.contains(CellID(x: 0, y: -1)) && near.contains(CellID(x: -1, y: 0)), "o quanh xe truoc")
+}
+
+// MARK: 6. Bo nao dan duong: noi tu xe toi tuyen, quay dau, bo lo cho re, GPS troi luc dung yen, toi noi
+do {
+    let f = EnuFrame(lat: 10.7769, lon: 106.7009)
+    func input(_ p: [Vec2], _ st: [TurnText.Step]) -> Nav3RouteInput { Nav3RouteInput(lat: p.map { f.lat($0.y) }, lon: p.map { f.lon($0.x) }, steps: st, destination: "Nhà", totalM: 900, timeS: 90) }
+    func gps(_ x: Double, _ y: Double, _ v: Double, _ c: Double, _ t: Double) -> GpsSample { GpsSample(lat: f.lat(y), lon: f.lon(x), speed: v, course: c, accuracy: 6, time: t) }
+    var line = (0...20).map { Vec2(Double($0) * 25, 0) }
+    line += (1...16).map { Vec2(500, Double($0) * 25) }
+    let steps = [TurnText.Step(index: 0, text: "", length: 500), TurnText.Step(index: 20, text: "Rẽ trái vào Lê Lợi", length: 400), TurnText.Step(index: 36, text: "Điểm đến ở bên phải bạn", length: 0)]
+    func fresh() -> Nav3Driver { let d = Nav3Driver(); d.begin(lat: f.lat0, lon: f.lon0); return d }
+
+    // 1) dang o trong san, cach dau tuyen 40 m: co doan noi, khong bao re gia, cho re that dung quang duong
+    var d = fresh()
+    check(d.setRoute(input(line, steps), here: gps(-20, 35, 0, -1, 0), now: 0), "dat tuyen")
+    check(d.route!.mans.map { $0.type } == [.left, .arriveRight] && abs(d.route!.s[d.route!.mans[0].index] - 540.3) < 1, "doan noi san nha \(d.route!.mans) \(d.route!.s)")
+    check(d.tracker.onRoute, "trong san van bam doan noi")
+    // chua biet vi tri luc bam bat dau: lan GPS dau tien tu noi
+    d = fresh(); d.setRoute(input(line, steps), here: nil, now: 0)
+    let id0 = d.link.currentRouteId
+    d.fix(gps(-20, 35, 0, -1, 1), now: 1)
+    check(d.link.currentRouteId != id0 && abs(d.route!.length - 940.3) < 1, "noi o lan GPS dau")
+    // dang o ngay tren tuyen: khong noi, khong gui lai tuyen
+    d = fresh(); d.setRoute(input(line, steps), here: nil, now: 0); let id1 = d.link.currentRouteId
+    d.fix(gps(3, 2, 0, -1, 1), now: 1); check(d.link.currentRouteId == id1, "khong can noi")
+
+    // 2) dang chay ve phia tay, tuyen di ve phia dong: bao quay dau o phia truoc
+    d = fresh(); d.setRoute(input(line, steps), here: gps(-30, 0, 9, 270, 0), now: 0)
+    let u = d.route!.mans[0]
+    check(u.type == .uTurn && d.route!.s[u.index] >= 34 && d.route!.s[u.index] < 40, "quay dau \(u) \(d.route!.s[u.index])")
+    check(d.route!.mans.map { $0.type } == [.uTurn, .left, .arriveRight], "sau quay dau van du cho re")
+    // tuyen bat dau o phia truoc xe 40 m nhung di nguoc lai: quay dau ngay tai do
+    d = fresh(); d.setRoute(input(line, steps), here: gps(40, 1, 9, 270, 0), now: 0)
+    check(d.route!.mans[0].type == .uTurn && abs(d.route!.s[d.route!.mans[0].index] - 40) < 1.5, "quay dau tai dau tuyen \(d.route!.s[d.route!.mans[0].index])")
+
+    // 3) bo lo cho re: hoi duong moi mot lan, roi gian dan
+    d = fresh(); d.setRoute(input(line, steps), here: gps(0, 0, 0, -1, 0), now: 0)
+    var t = 0.0, x = 0.0, asked: [Double] = []
+    while x < 500 { t += 1; x += 11; d.fix(gps(x, 1, 11, 90, t), now: t); check(!d.needsReroute(now: t), "hoi duong oan o \(x)") }
+    while x < 1700 { t += 1; x += 11; d.fix(gps(x, 1, 11, 90, t), now: t); if d.needsReroute(now: t) { asked.append(x); d.rerouteStarted(now: t); check(d.rerouting, "co dang tim"); d.rerouteEnded() } }
+    check(asked.first ?? 999 < 545 && asked.count >= 3 && asked.count <= 6, "cac lan hoi duong o \(asked)")
+    let o = Nav3Driver.rerouteOrigin(gps(600, 1, 11, 90, 0)); check(abs(f.x(o.lon) - 632.4) < 1 && abs(f.y(o.lat) - 1) < 1, "hoi tu phia truoc xe")
+
+    // 4) dung yen trong nha cao tang, GPS nhay 60 m: khong hoi duong
+    d = fresh(); d.setRoute(input(line, steps), here: gps(100, 0, 0, -1, 0), now: 0)
+    for i in 1..<40 { d.fix(gps(100 + (i % 5 == 0 ? 60 : 0), Double(i % 3) * 35, 0.3, -1, Double(i)), now: Double(i)); check(!d.needsReroute(now: Double(i)), "dung yen ma hoi duong") }
+
+    // 5) toi noi: bao mot lan, sau do khong hoi duong nua du xe chay tiep
+    d = fresh(); d.setRoute(input(line, steps), here: gps(500, 200, 8, 0, 0), now: 0)
+    t = 0; var y = 200.0
+    while y < 700 { t += 1; y += 8; d.fix(gps(501, y, 8, 0, t), now: t); check(!d.needsReroute(now: t), "da toi noi ma con hoi duong") }
+    check(d.arrivedAt != nil, "phai bao toi noi")
+
+    // 6) mat GPS: board duoc bao, vi tri giu nguyen
+    d = fresh(); d.link.onLog = { _ in }; d.setRoute(input(line, steps), here: gps(100, 0, 9, 90, 0), now: 0)
+    var last: [UInt8] = []
+    func drain(_ n: Double) { while let p = d.link.pull(now: n, maxWrite: 182) { if p[0] == 0x20 { d.link.onAck(kind: 4, id: p[1], status: 0, detail: 0, now: n) }; if p[0] == 0x24 { last = p } } }
+    drain(0.1); d.tick(now: 2); drain(2); check(last[3] & 0x10 == 0, "moi 2 giay chua coi la mat GPS")
+    d.tick(now: 5); drain(5); check(last[3] & 0x10 != 0, "mat GPS sau 5 giay"); d.fix(gps(150, 0, 9, 90, 6), now: 6); drain(6); check(last[3] & 0x10 == 0, "co lai GPS")
+}
+
+print("\(checks) kiem tra, \(fails) loi")
+exit(fails == 0 ? 0 : 1)

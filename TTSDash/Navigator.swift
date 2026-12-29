@@ -52,6 +52,25 @@ final class Navigator: ObservableObject {
     @Published var osmRoads: [[CLLocationCoordinate2D]] = []
     @Published var osmWaters: [[CLLocationCoordinate2D]] = []
 
+    /// O ban do nen board dang giu / can (giao thuc 3, de hien trong Dev mode).
+    @Published var boardMap = ""
+
+    // ---- Giao thuc 3 (board firmware v0.31+): board tu giu tuyen + ban do, tu ve muot va tu dem khoang cach toi cho re;
+    // app chi gui MOT goi moi lan GPS. Bo bam tuyen + quyet dinh tinh lai duong cua no dung chung cho moi loai board.
+    private let v3 = Nav3Driver()
+    private let tiles = MapTileStore()
+    private var useV3: Bool { protoProvider() >= 3 }
+    /// Dang noi board firmware cu (giao thuc 1/2) hoac ban gia lap tren may tinh: phai gui khung ban do kieu cu.
+    var legacyLink: () -> Bool = { false }
+    /// Vua co goi moi cho board giao thuc 3: bao Bluetooth keo goi di ngay.
+    var onKick: () -> Void = {}
+    private var timerHz = 0.0
+    private var lastSimTick = Date.distantPast
+    private var lastSimFix = Date.distantPast
+    private var warmed: CLLocationCoordinate2D?
+    private var fallbackGen = -1
+    private var v3Before = Nav3Link.Stats()
+
     /// Noi nhan goi du lieu (Phan 2 se noi vao Bluetooth).
     var onSend: ((Data) -> Void)?
     /// Goi khi dan duong ket thuc (de tat GPS neu luc do app dang chay nen, khong ton pin vo ich).
@@ -65,9 +84,6 @@ final class Navigator: ObservableObject {
     var maxWriteProvider: () -> Int = { 100 }
 
     private var hint = 0
-    private var offRouteSince: Date?
-    private var rerouting = false
-    private var lastRerouteAt = Date.distantPast
     private var lastLocation: CLLocation?
     private var mapHeading = 0.0
     private var headingKnown = false
@@ -137,10 +153,67 @@ final class Navigator: ObservableObject {
     private var resumeAttempts = 0
     private var lastResumeAt = Date.distantPast
 
+    init() {
+        v3.link.cellProvider = { [weak self] in self?.tiles.cell($0) ?? .pending }
+        v3.link.onLog = { AppLog.shared.add("NAV", $0) }
+        v3.onWanted = { [weak self] list, _ in
+            guard let self = self, self.useV3 else { return }
+            self.tiles.want(list)
+        }
+        tiles.onReady = { [weak self] in
+            guard let self = self else { return }
+            self.v3.link.cellsChanged()
+            self.onKick()
+        }
+        tiles.onLog = { AppLog.shared.add("DUONG", $0) }
+    }
+
+    // MARK: Noi voi Bluetooth (giao thuc 3)
+
+    private static func clock() -> Double { Date().timeIntervalSinceReferenceDate }
+
+    /// Board vua bao no hieu giao thuc nao (ngay sau khi noi).
+    func boardConnected(proto: Int) {
+        guard proto >= 3 else { return }
+        if isNavigating {
+            v3.link.linkUp()
+            mapForBoard()
+            restartSendTimer()
+            onKick()
+        } else if resumeDone || TripStore.load() == nil {
+            onSend?(NavPacket.clearPacket())     // app vua mo lai ma khong dan duong: board thoi giu chuyen cu
+        }
+    }
+    func boardDisconnected() {
+        v3.link.linkDown()
+        if isNavigating { restartSendTimer() }
+    }
+    /// Bluetooth con cho trong: lay goi ke tiep (vi tri moi nhat truoc, roi tuyen, roi o ban do).
+    func nextBoardPacket(maxWrite: Int) -> Data? {
+        guard isNavigating, let p = v3.link.pull(now: Navigator.clock(), maxWrite: maxWrite) else { return nil }
+        return Data(p)
+    }
+    func boardAck(kind: UInt8, id: UInt8, status: UInt8, detail: UInt8) {
+        v3.link.onAck(kind: kind, id: id, status: status, detail: detail, now: Navigator.clock())
+        onKick()
+    }
+    /// Bat dau lay ban do nen cho tuyen dang chay (chi khi board can).
+    private func mapForBoard() {
+        guard useV3, let p = plan, let f = v3.frame else { return }
+        if tilesFrame != f {
+            tilesFrame = f
+            tiles.begin(frame: f)
+        }
+        tiles.prefetch(lat: p.input.lat, lon: p.input.lon)
+        v3.refreshCells()
+    }
+    private var tilesFrame: EnuFrame?
+
     // MARK: Tinh tuyen
 
+    /// reroute: dang dan duong va xe da roi tuyen; giu tuyen cu cho toi khi co tuyen moi.
     @MainActor
-    func computeRoute(from start: CLLocationCoordinate2D?) async {
+    func computeRoute(from start: CLLocationCoordinate2D?, reroute: Bool = false) async {
         guard let dest = destination else { return }
         guard let start = start else {
             message = L("Chưa có vị trí GPS. Đợi một chút rồi thử lại.")
@@ -180,17 +253,23 @@ final class Navigator: ObservableObject {
                 message = L("Không tìm thấy đường đi.")
                 return
             }
+            if reroute, !isNavigating || destination !== dest { return }      // nguoi dung da dung / doi dich trong luc cho
             AppLog.shared.add("TUYEN", "MapKit trả về tuyến \(safeInt(route.distance / 1000)) km, \(route.steps.count) bước, \(route.polyline.pointCount) điểm")
             let newPlan = RoutePlan(route: route, destinationName: dest.name ?? "Dich")
-            AppLog.shared.add("TUYEN", "Đã xử lý tuyến: \(newPlan.coords.count) điểm, \(newPlan.maneuvers.count) chỗ rẽ")
+            AppLog.shared.add("TUYEN", "Đã xử lý tuyến: \(newPlan.coords.count) điểm, \(newPlan.maneuvers.count) chỗ rẽ, \(newPlan.fit)")
             plan = newPlan
             hint = 0
             message = note
             let log = AppLog.shared
             log.add("TUYEN", "Tới \"\(dest.name ?? "?")\": \(safeInt(newPlan.total)) m, \(safeInt(newPlan.travelTime / 60)) phút, \(newPlan.maneuvers.count) chỗ rẽ")
-            sideStore.ensureLoaded(near: start)   // tai truoc duong nhanh / ho nuoc quanh diem xuat phat
+            if isNavigating {
+                installRoute(newPlan)
+            } else if useV3 {
+                tiles.prefetch(lat: newPlan.input.lat, lon: newPlan.input.lon)      // tai truoc ban do doc tuyen, luc con mang tot
+            }
+            if legacyLink() { sideStore.ensureLoaded(near: start) }   // tai truoc duong nhanh / ho nuoc quanh diem xuat phat
             for (i, m) in newPlan.maneuvers.enumerated().prefix(40) {
-                log.add("TUYEN", "#\(i + 1) +\(safeInt(m.along)) m  \"\(m.raw)\" → \(m.turn.label) | tên đường: \(m.street.isEmpty ? "(trống)" : m.street)")
+                log.add("TUYEN", "#\(i + 1) +\(safeInt(m.along)) m  \"\(m.raw)\" → \(m.kind.label(exitNo: m.exitNo)) | tên đường: \(m.street.isEmpty ? "(trống)" : m.street)")
             }
         } catch {
             message = Lf("Lỗi tính đường: %@", error.localizedDescription)
@@ -213,7 +292,6 @@ final class Navigator: ObservableObject {
         arrivedHandled = false
         if !simulate, let d = destination { TripStore.save(name: d.name ?? "", coord: d.placemark.coordinate) }
         offRoute = false
-        offRouteSince = nil
         hint = 0
         headingKnown = false
         mapData = nil
@@ -224,13 +302,17 @@ final class Navigator: ObservableObject {
         diag = Diag()
         stopTimers()
         lastNavSend = .distantPast
-        restartSendTimer()
-        if simulate {
-            simDist = 0
-            simTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-                self?.tickSim()
-            }
+        simDist = 0
+        lastSimTick = .distantPast
+        lastSimFix = .distantPast
+        v3Before = v3.link.stats
+        if let p = plan, let c = p.coords.first {
+            v3.begin(lat: c.latitude, lon: c.longitude)
+            v3.simulated = simulate
+            v3.link.lead = simulate ? 0 : DevSettings.shared.gpsLead
+            installRoute(p)
         }
+        restartSendTimer()
         onStarted?()   // LocationService: bat GPS chinh xac cao + chay nen cho den khi dung dan duong
     }
 
@@ -239,6 +321,10 @@ final class Navigator: ObservableObject {
         isNavigating = false
         UIApplication.shared.isIdleTimerDisabled = false
         stopTimers()
+        v3.end()
+        tiles.end()
+        tilesFrame = nil
+        boardMap = ""
         TripStore.clear()
         livePacket = nil
         packet = nil
@@ -268,13 +354,28 @@ final class Navigator: ObservableObject {
         return inBackground ? min(hz, 6) : hz
     }
 
+    /// Nhip hen gio can co luc nay. Board giao thuc 3 tu ve lay: chi can nhip nhanh luc dang gui tuyen / ban do, con lai 2 lan/giay
+    /// (truoc day luon 10 lan/giay nen iPhone nong va lag). Khong noi board: chi cap nhat man hinh dien thoai.
+    private func wantedHz() -> Double {
+        if useV3 { return v3.link.hasUploads ? 10 : 2 }
+        return legacyLink() ? effectiveHz() : 2
+    }
+
     private func restartSendTimer() {
         sendTimer?.invalidate()
-        let t = Timer.scheduledTimer(withTimeInterval: 1.0 / effectiveHz(), repeats: true) { [weak self] _ in
+        timerHz = wantedHz()
+        let t = Timer.scheduledTimer(withTimeInterval: 1.0 / timerHz, repeats: true) { [weak self] _ in
             self?.tickSend()
         }
         RunLoop.main.add(t, forMode: .common)
         sendTimer = t
+        simTimer?.invalidate()
+        simTimer = nil
+        if simulate {
+            let st = Timer.scheduledTimer(withTimeInterval: legacyLink() ? 0.1 : 0.5, repeats: true) { [weak self] _ in self?.tickSim() }
+            RunLoop.main.add(st, forMode: .common)
+            simTimer = st
+        }
     }
 
     /// App xuong nen / len lai.
@@ -283,7 +384,7 @@ final class Navigator: ObservableObject {
         inBackground = bg
         if isNavigating {
             restartSendTimer()
-            AppLog.shared.add("NEN", bg ? "Xuống nền: gửi \(String(format: "%.0f", effectiveHz())) khung/giây" : "Mở lại app: gửi \(String(format: "%.0f", effectiveHz())) khung/giây")
+            AppLog.shared.add("NEN", "\(bg ? "Xuống nền" : "Mở lại app"): nhịp gửi \(String(format: "%.0f", timerHz)) lần/giây, giao thức \(protoProvider())")
         }
     }
 
@@ -303,11 +404,21 @@ final class Navigator: ObservableObject {
         lastRealAt = nowFix
         if !isNavigating { tryResume(at: loc) }
         if !isNavigating, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 100 {
-            sideStore.ensureLoaded(near: loc.coordinate)   // tai truoc duong/ho quanh cho dang dung ngay khi mo app
+            if useV3 {
+                // tai truoc ban do quanh cho dang dung ngay khi mo man hinh ban do
+                if warmed.map({ Geo.distance($0, loc.coordinate) > 800 }) ?? true {
+                    warmed = loc.coordinate
+                    tiles.prefetch(lat: [loc.coordinate.latitude], lon: [loc.coordinate.longitude])
+                }
+            } else if legacyLink() {
+                sideStore.ensureLoaded(near: loc.coordinate)
+            }
         }
+        if isNavigating { feedV3(loc) }
         ingest(loc)
         // Du phong khi o nen: neu bo hen gio bi iOS tri hoan (> 1.5 s khong chay), moi lan GPS bao ve (~1 lan/giay) van gui chi duong
         // -> board khong bao gio mat tin hieu chi vi hen gio cua app nen bi bop.
+        if isNavigating, useV3, !v3.link.hasUploads { return }
         if isNavigating, inBackground, diag.lastTick != .distantPast, nowFix.timeIntervalSince(diag.lastTick) > 1.5 {
             diag.gpsKicks += 1
             tickSend()
@@ -330,15 +441,108 @@ final class Navigator: ObservableObject {
 
     private func tickSim() {
         guard let plan = plan else { return }
-        simDist += simSpeed * 0.2
-        if simDist >= plan.total {
-            simDist = plan.total
-        }
+        let now = Date()
+        let dt = lastSimTick == .distantPast ? 0 : min(2, max(0, now.timeIntervalSince(lastSimTick)))
+        lastSimTick = now
+        simDist = min(plan.total, simDist + simSpeed * dt)
+        let done = simDist >= plan.total
         let (c, brg) = plan.coordinate(atDistance: simDist)
         let loc = CLLocation(coordinate: c, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
-                             course: brg, speed: simSpeed, timestamp: Date())
+                             course: brg, speed: done ? 0 : simSpeed, timestamp: now)
+        if now.timeIntervalSince(lastSimFix) >= 0.95 {      // board nhan vi tri gia lap 1 lan/giay, giong het GPS that
+            lastSimFix = now
+            feedV3(loc)
+        }
+        guard isNavigating else { return }
         ingest(loc)
-        if simDist >= plan.total { message = L("Mô phỏng đã đến nơi.") }
+        if done, message.isEmpty { message = L("Mô phỏng đã đến nơi.") }
+    }
+
+    // MARK: Bam tuyen, tinh lai duong (moi loai board)
+
+    /// Dat tuyen moi cho bo bam tuyen + board giao thuc 3.
+    private func installRoute(_ p: RoutePlan) {
+        var here: GpsSample?
+        if !simulate, let r = lastReal, r.horizontalAccuracy >= 0, r.horizontalAccuracy < 100 {
+            let age = Date().timeIntervalSince(r.timestamp)
+            if age < 20 {
+                here = sample(r)
+            } else if age < 900 {
+                // Truoc khi dan duong iOS chi bao khi xe dich chuyen > 10 m: vi tri cu nghia la xe van dung yen o do
+                var g = sample(r)
+                g.speed = 0
+                g.course = -1
+                g.time = Navigator.clock()
+                here = g
+            }
+        }
+        let ok = v3.setRoute(p.input, here: here, now: Navigator.clock())
+        mapForBoard()
+        if let r = v3.route {
+            AppLog.shared.add("NAV", ok ? "Tuyến cho board: \(r.x.count) điểm, \(r.mans.count) chỗ rẽ, \(r.blob.count) byte" : "Tuyến không đổi sang dạng của board được")
+        }
+        onKick()
+    }
+
+    private func sample(_ l: CLLocation) -> GpsSample {
+        var g = GpsSample()
+        g.lat = l.coordinate.latitude
+        g.lon = l.coordinate.longitude
+        g.speed = l.speed >= 0 ? l.speed : -1
+        let courseOK = l.course >= 0 && (l.courseAccuracy < 0 || l.courseAccuracy < 70)
+        g.course = courseOK ? l.course : -1
+        g.accuracy = l.horizontalAccuracy
+        g.time = l.timestamp.timeIntervalSinceReferenceDate
+        return g
+    }
+
+    /// Mot lan GPS: bam tuyen, gui vi tri cho board, xe roi tuyen thi hoi duong moi.
+    private func feedV3(_ loc: CLLocation) {
+        let now = Navigator.clock()
+        let g = sample(loc)
+        guard now - g.time < 8, g.accuracy >= 0 else { return }          // vi tri cu iOS con giu tu truoc: bo
+        v3.link.lead = simulate ? 0 : DevSettings.shared.gpsLead
+        v3.fix(g, now: now)
+        if v3.needsReroute(now: now) { reroute(g, now: now) }
+        onKick()
+        let off = v3.rerouting || (v3.tracker.offRoute && v3.arrivedAt == nil)
+        if offRoute != off { offRoute = off }
+        if v3.arrivedAt != nil, !arrivedHandled {
+            arrivedHandled = true
+            if !simulate { TripStore.clear() }   // da toi noi: lan mo sau dung tu dan tiep toi dich cu
+            AppLog.shared.add("NAV", "Đã tới nơi")
+        }
+        useFallbackIfNeeded(near: loc.coordinate)
+        endIfArrived(now)
+    }
+
+    private func reroute(_ g: GpsSample, now: Double) {
+        AppLog.shared.add("NAV", "Rời tuyến (cách \(safeInt(v3.tracker.offset)) m, \(v3.tracker.wrongWay >= 4 ? "đi ngược chiều" : "\(v3.tracker.offCount) lần GPS")), tính lại đường")
+        v3.rerouteStarted(now: now)
+        let o = Nav3Driver.rerouteOrigin(g)
+        Task { @MainActor in
+            await self.computeRoute(from: CLLocationCoordinate2D(latitude: o.lat, longitude: o.lon), reroute: true)
+            self.v3.rerouteEnded()
+            self.onKick()
+        }
+    }
+
+    /// Toi noi 45 giay thi tu ket thuc (GPS + Bluetooth khong chay ngam vo ich neu quen bam dung).
+    private func endIfArrived(_ now: Double) {
+        guard isNavigating, let t = v3.arrivedAt, now - t > 45 else { return }
+        AppLog.shared.add("NAV", "Tới nơi đã 45 giây: tự kết thúc dẫn đường")
+        stop()
+        message = L("Đã tới nơi, đã tự dừng dẫn đường.")
+    }
+
+    /// May chu ban do loi keo dai: lay tam duong quanh xe tu Overpass (nguon cu) de board van co duong nhanh.
+    private func useFallbackIfNeeded(near c: CLLocationCoordinate2D) {
+        guard useV3, isNavigating, tiles.failing else { return }
+        sideStore.ensureLoaded(near: c)
+        if sideStore.generation != fallbackGen, let f = sideStore.shapes() {
+            fallbackGen = sideStore.generation
+            tiles.setFallback(f.list, lat: f.center.latitude, lon: f.center.longitude, radius: f.radius)
+        }
     }
 
     private func ingest(_ loc: CLLocation) {
@@ -351,35 +555,19 @@ final class Navigator: ObservableObject {
         let p = plan.progress(of: loc.coordinate, hint: hint)
         hint = p.segment
         livePacket = plan.packet(along: p.along)
-        if !arrivedHandled, !simulate, livePacket?.turn == .arrive {
-            arrivedHandled = true
-            TripStore.clear()   // da toi noi: lan mo sau dung tu dan tiep toi dich cu
-            AppLog.shared.add("NAV", "Đã tới nơi, xóa chuyến đi đã lưu")
-        }
-        updateMap(plan: plan, loc: loc, progress: p)
+        if legacyLink() { updateMap(plan: plan, loc: loc, progress: p) }
         publishUI()
+        if DevSettings.shared.showOSM { showSideRoads(near: loc.coordinate) }
+    }
 
-        // Lech tuyen > 60 m lien tuc > 4 s thi tinh lai (khong ap dung khi mo phong).
-        if p.offset > 60 && !simulate {
-            if !offRoute { offRoute = true }
-            if offRouteSince == nil { offRouteSince = Date() }
-            if let since = offRouteSince, Date().timeIntervalSince(since) > 4,
-               !rerouting, Date().timeIntervalSince(lastRerouteAt) > 10 {
-                rerouting = true
-                lastRerouteAt = Date()
-                AppLog.shared.add("NAV", "Lệch tuyến \(safeInt(p.offset)) m, tính lại đường")
-                let from = loc.coordinate
-                Task { @MainActor in
-                    await self.computeRoute(from: from)
-                    self.rerouting = false
-                    self.offRouteSince = nil
-                    self.offRoute = false
-                }
-            }
-        } else {
-            if offRoute { offRoute = false }
-            offRouteSince = nil
-        }
+    /// Dev mode "Ve du lieu OSM len ban do dien thoai".
+    private func showSideRoads(near c: CLLocationCoordinate2D) {
+        sideStore.ensureLoaded(near: c)
+        guard osmGen != sideStore.generation else { return }
+        osmGen = sideStore.generation
+        let sn = sideStore.snapshot()
+        osmRoads = sn.roads
+        osmWaters = sn.waters
     }
 
     /// Dua gia tri song len giao dien, toi da 2 lan/giay va chi khi that su doi (moi lan gan @Published deu lam SwiftUI ve lai).
@@ -392,6 +580,10 @@ final class Navigator: ObservableObject {
         if currentSpeedKmh != kmh { currentSpeedKmh = kmh }
         if currentHeading != liveHeading { currentHeading = liveHeading }
         if packet != livePacket { packet = livePacket }
+        if useV3 {
+            let p = v3.link.progress, t = v3.link.routeReady ? "\(p.have)/\(p.need) ô" : "đang gửi tuyến"
+            if boardMap != t { boardMap = t }
+        }
         // Camera ban do: toi da 1 lan/giay, va chi khi xe da di > 4 m hoac quay > 6 do (dung yen thi ban do khong phai ve lai)
         if let c = liveCoord, now.timeIntervalSince(lastFollow) >= 1.0 {
             let moved = lastFollowCoord.map { Geo.distance($0, c) } ?? Double.infinity
@@ -409,7 +601,7 @@ final class Navigator: ObservableObject {
 
     /// App bi iOS tat giua chuyen (het RAM...) roi duoc mo lai: tinh lai tuyen toi dich da luu va dan duong tiep.
     private func tryResume(at loc: CLLocation) {
-        guard !resumeDone, !isNavigating, !rerouting, plan == nil, destination == nil else { return }
+        guard !resumeDone, !isNavigating, plan == nil, destination == nil else { return }
         guard let trip = TripStore.load() else { resumeDone = true; return }
         guard loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 200,
               resumeAttempts < 8, Date().timeIntervalSince(lastResumeAt) > 15 else { return }
@@ -486,12 +678,6 @@ final class Navigator: ObservableObject {
             sideData = sideStore.emptyPackets(maxWrite: maxWriteProvider())
         }
         if sideRoadCount != sideStore.count { sideRoadCount = sideStore.count }
-        if DevSettings.shared.showOSM && osmGen != sideStore.generation {
-            osmGen = sideStore.generation
-            let sn = sideStore.snapshot()
-            osmRoads = sn.roads
-            osmWaters = sn.waters
-        }
         if sideStatus != sideStore.lastError { sideStatus = sideStore.lastError }
     }
 
@@ -538,6 +724,15 @@ final class Navigator: ObservableObject {
         diag = Diag()
         diag.lastTick = d.lastTick
         let proto = protoProvider()
+        if useV3 {
+            let n = v3.link.stats, o = v3Before, p = v3.link.progress
+            v3Before = n
+            AppLog.shared.add("NEN", "30 s qua: giao thức 3, GPS \(d.gpsFixes) lần (cách nhau tối đa \(d.gpsGapMaxMs) ms), gửi \(n.fixes - o.fixes) vị trí, \(n.tilesSent - o.tilesSent) ô bản đồ, \(n.routesSent - o.routesSent) tuyến, tổng \((n.bytes - o.bytes) / 1024) KB, gửi lại \(n.resends - o.resends), hỏng \(n.bad - o.bad); board có \(p.have)/\(p.need) ô, tuyến \(v3.link.routeReady ? "đủ" : "CHƯA CÓ"); lệch tuyến \(safeInt(v3.tracker.offset)) m; máy \(DeviceInfo.thermalText()), tiết kiệm pin \(DeviceInfo.lowPower() ? "BẬT" : "tắt")")
+            tiles.statLine { AppLog.shared.add("NEN", $0) }
+            let extra = extraStats()
+            if !extra.isEmpty { AppLog.shared.add("NEN", extra) }
+            return
+        }
         let a = "30 s qua: giao thức \(proto), nhịp gửi \(d.ticks) lần (trễ tối đa \(d.tickGapMaxMs) ms), gửi \(d.framesSent) khung, bỏ \(d.framesSkipped) khung nghẽn, gửi \(d.setsSent) tập đường nhánh (\(d.setBytes) B)"
         let b = "GPS \(d.gpsFixes) lần (cách nhau tối đa \(d.gpsGapMaxMs) ms, phải dùng GPS đánh thức gửi \(d.gpsKicks) lần), chọn đường nhánh \(d.selects) lần (tối đa \(d.selectMsMax) ms)"
         let c = "máy \(DeviceInfo.thermalText()), tiết kiệm pin \(DeviceInfo.lowPower() ? "BẬT" : "tắt"), RAM trống \(MemInfo.headroomMB()) MB"
@@ -558,11 +753,6 @@ final class Navigator: ObservableObject {
         }
         diag.lastTick = now
         diag.ticks += 1
-        // Nghen thi bo CA khung ban do + duong nhanh (khung sau se moi hon) va khong ton cong tinh truoc cho khung bi bo
-        let busy = isBusy()
-        if !simulate && !busy { predictFromLastFix() }
-        sendCounter += 1
-        // Goi chi duong 0x01 moi 0.5 s; ban do + duong nhanh + ho nuoc moi khung (mapHz lan/giay)
         if now.timeIntervalSince(lastAlive) >= 30 {
             lastAlive = now
             TripStore.touch()
@@ -571,6 +761,21 @@ final class Navigator: ObservableObject {
             AppLog.shared.add("RAM", "\(MemInfo.footprintMB()) MB, app \(st), đã dẫn \(safeInt(now.timeIntervalSince(navStartedAt) / 60)) phút")
             heartbeat()
         }
+        endIfArrived(Navigator.clock())
+        guard isNavigating else { return }
+        if abs(wantedHz() - timerHz) > 0.1 { restartSendTimer() }
+        if useV3 {                      // board giao thuc 3: khong co khung ban do nao phai gui, chi cap luot cho phan tuyen / o ban do con thieu
+            lastProto = 3
+            v3.tick(now: Navigator.clock())
+            onKick()
+            return
+        }
+        guard legacyLink() else { return }
+        // Nghen thi bo CA khung ban do + duong nhanh (khung sau se moi hon) va khong ton cong tinh truoc cho khung bi bo
+        let busy = isBusy()
+        if !simulate && !busy { predictFromLastFix() }
+        sendCounter += 1
+        // Goi chi duong 0x01 moi 0.5 s; ban do + duong nhanh + ho nuoc moi khung (mapHz lan/giay)
         if now.timeIntervalSince(lastNavSend) >= 0.5, let pk = livePacket {
             lastNavSend = now
             let d = pk.encode()
@@ -578,7 +783,7 @@ final class Navigator: ObservableObject {
             if DevSettings.shared.unlocked { lastSent = d; sentCount = privateSent }
             onSend?(d)
             if privateSent % 10 == 1 {
-                AppLog.shared.add("NAV", "gửi #\(privateSent): \(pk.turn.label) \(pk.distanceToTurn) m, tốc độ \(safeInt(currentSpeedKmh)) km/h, bản đồ \(mapPointCount) điểm, phạm vi \(lastRangeSent) m, \(sideData.count) gói đường/hồ, bỏ \(skipped) khung nghẽn")
+                AppLog.shared.add("NAV", "gửi #\(privateSent): \(pk.kind.label(exitNo: pk.exitNo)) \(pk.distanceToTurn) m, tốc độ \(safeInt(currentSpeedKmh)) km/h, bản đồ \(mapPointCount) điểm, phạm vi \(lastRangeSent) m, \(sideData.count) gói đường/hồ, bỏ \(skipped) khung nghẽn")
             }
         }
         if busy {

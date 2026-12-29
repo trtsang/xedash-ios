@@ -16,6 +16,8 @@ final class DevSettings: ObservableObject {
 
     /// Tan so gui ban do/duong nhanh/ho ve board (lan/giay). Tu ha xuong khi ket noi Bluetooth bi nghen.
     @Published var mapHz: Double { didSet { UserDefaults.standard.set(mapHz, forKey: "devMapHz") } }
+    /// Bu tre GPS (giay): cong them vao tuoi cua vi tri gui cho board (giao thuc 3), vi bo dinh vi cua iPhone loc / lam muot nen luon cham hon thuc te mot chut.
+    @Published var gpsLead: Double { didSet { UserDefaults.standard.set(gpsLead, forKey: "devGpsLead") } }
     /// Noi board voi tuy chon RequiresANCS (iOS tu ghep doi + xin chia se thong bao). Mac dinh bat; tat de thu neu gap loi ghep doi.
     @Published var requireANCS: Bool { didSet { UserDefaults.standard.set(requireANCS, forKey: "devRequireANCS") } }
     /// Giu man hinh sang khi dang dan duong (tuy chon trong Cai dat).
@@ -30,6 +32,7 @@ final class DevSettings: ObservableObject {
         simSpeedKmh = s > 0 ? s : 30
         let h = d.double(forKey: "devMapHz")
         mapHz = h >= 4 ? min(h, 20) : 10
+        gpsLead = d.object(forKey: "devGpsLead") == nil ? 0.25 : min(1.5, max(0, d.double(forKey: "devGpsLead")))
         keepAwake = d.bool(forKey: "keepAwake")
         requireANCS = d.object(forKey: "devRequireANCS") == nil ? true : d.bool(forKey: "devRequireANCS")
     }

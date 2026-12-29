@@ -135,6 +135,10 @@ struct SettingsView: View {
                         Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?")
                             .foregroundStyle(.secondary)
                     }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Bản đồ trên màn hình board")
+                        Text(verbatim: MapTileStore.attribution).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
             .navigationTitle("Cài đặt")
