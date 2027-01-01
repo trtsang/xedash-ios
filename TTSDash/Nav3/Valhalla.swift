@@ -286,8 +286,8 @@ enum Valhalla {
     private static func int(_ v: Any?) -> Int { (v as? NSNumber)?.intValue ?? 0 }
     private static func dbl(_ v: Any?) -> Double { (v as? NSNumber)?.doubleValue ?? 0 }
 
-    /// Duong ma hoa kieu Google, 6 so le.
-    static func decode(_ s: String) -> [(Double, Double)] {
+    /// Duong ma hoa kieu Google. Valhalla 6 so le, VIETMAP 5 so le (scale 1e5).
+    static func decode(_ s: String, scale: Double = 1e6) -> [(Double, Double)] {
         var out: [(Double, Double)] = [], la = 0, lo = 0
         let b = Array(s.utf8)
         var i = 0
@@ -306,8 +306,8 @@ enum Valhalla {
         while i < b.count {
             guard let x = next(), let y = next() else { break }
             la += x; lo += y
-            guard abs(la) <= 90_000_000, abs(lo) <= 180_000_000 else { break }
-            out.append((Double(la) / 1e6, Double(lo) / 1e6))
+            guard abs(Double(la)) <= 90 * scale, abs(Double(lo)) <= 180 * scale else { break }
+            out.append((Double(la) / scale, Double(lo) / scale))
         }
         return out
     }

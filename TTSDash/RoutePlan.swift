@@ -81,8 +81,8 @@ final class RoutePlan {
     let input: Nav3RouteInput
     /// Doi chieu loi chi dan voi hinh dang tuyen (ghi nhat ky)
     let fit: String
-    /// Tuyen lay tu dau: Apple Maps (tinh cho o to), OpenStreetMap tinh cho xe may / cho o to.
-    enum Source { case apple, bike, osmCar }
+    /// Tuyen lay tu dau: Apple Maps (tinh cho o to), OpenStreetMap tinh cho xe may / cho o to, VIETMAP (xe may).
+    enum Source { case apple, bike, osmCar, vietmap }
     let source: Source
 
     /// Tuyen cua Apple Maps.

@@ -1,6 +1,29 @@
 import MapKit
 import SwiftUI
 
+/// Mot dong ket qua tim kiem: cua Apple (da co toa do) hoac cua VIETMAP (phai hoi them toa do khi chon).
+private enum Found: Identifiable {
+    case apple(MKMapItem), vietmap(VietMap.Hit)
+    var id: String {
+        switch self {
+        case .apple(let m): return "a\(ObjectIdentifier(m))"
+        case .vietmap(let h): return h.ref
+        }
+    }
+    var title: String {
+        switch self {
+        case .apple(let m): return m.name ?? L("Không tên")
+        case .vietmap(let h): return h.name.isEmpty ? L("Không tên") : h.name
+        }
+    }
+    var detail: String {
+        switch self {
+        case .apple(let m): return m.placemark.title ?? ""
+        case .vietmap(let h): return (h.km.map { String(format: "%.1f km • ", $0) } ?? "") + h.address
+        }
+    }
+}
+
 struct ContentView: View {
     @AppStorage("appLang") private var appLang = "vi"   // doc de giao dien dung lai khi doi ngon ngu
     @EnvironmentObject private var loc: LocationService
@@ -11,7 +34,9 @@ struct ContentView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var query = ""
-    @State private var results: [MKMapItem] = []
+    @State private var results: [Found] = []
+    @State private var typing: Task<Void, Never>?      // goi y khi dang go (chi khi co khoa VIETMAP)
+    @State private var chosen = false                   // da chon dich: bo ket qua goi y toi muon
     @State private var searching = false
     @State private var camera: MapCameraPosition = .userLocation(fallback: .automatic)
     @FocusState private var focused: Bool
@@ -124,10 +149,11 @@ struct ContentView: View {
             TextField("Tìm điểm đến (địa chỉ, quán, địa danh)", text: $query)
                 .focused($focused)
                 .submitLabel(.search)
-                .onSubmit { Task { await search() } }
+                .onSubmit { typing?.cancel(); chosen = false; Task { await search() } }
+                .onChange(of: query) { _, q in suggest(q) }
             if searching { ProgressView() }
             if !query.isEmpty {
-                Button { query = ""; results = [] } label: {
+                Button { typing?.cancel(); query = ""; results = [] } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }
             }
@@ -139,12 +165,15 @@ struct ContentView: View {
     private var resultList: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(results, id: \.self) { item in
+                ForEach(results) { item in
                     Button {
+                        typing?.cancel()
+                        chosen = true
                         focused = false
                         results = []
-                        nav.destination = item
                         Task { @MainActor in
+                            guard let dest = await mapItem(item) else { return }
+                            nav.destination = dest
                             await nav.computeRoute(from: loc.location?.coordinate)
                             if let plan = nav.plan {
                                 // Khung nhin an toan: huu han, khong vuot the gioi (MapKit sap neu rect NaN / qua lon)
@@ -158,8 +187,8 @@ struct ContentView: View {
                         }
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(item.name ?? L("Không tên")).font(.headline).foregroundStyle(.primary)
-                            Text(item.placemark.title ?? "").font(.caption).foregroundStyle(.secondary)
+                            Text(item.title).font(.headline).foregroundStyle(.primary)
+                            Text(item.detail).font(.caption).foregroundStyle(.secondary)
                                 .lineLimit(2)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -178,14 +207,65 @@ struct ContentView: View {
         guard !q.isEmpty else { return }
         searching = true
         defer { searching = false }
+        var warn = ""
+        let key = VietMapKey.value
+        if !key.isEmpty {
+            switch await VietMap.search(q, near: here, key: key) {
+            case .success(let hits):
+                if chosen { return }
+                if !hits.isEmpty { results = hits.map { .vietmap($0) }; nav.message = ""; return }
+            case .failure(let f):
+                warn = L(f.text)
+                AppLog.shared.add("TIM", "VIETMAP: \(f.text)")
+            }
+        }
+        // Chua co khoa, VIETMAP loi hoac khong thay: tim bang Apple Maps
         let req = MKLocalSearch.Request()
         req.naturalLanguageQuery = q
         if let c = loc.location?.coordinate {
             req.region = MKCoordinateRegion(center: c, latitudinalMeters: 60_000, longitudinalMeters: 60_000)
         }
         let res = try? await MKLocalSearch(request: req).start()
-        results = res?.mapItems ?? []
-        if results.isEmpty { nav.message = Lf("Không tìm thấy kết quả cho \"%@\".", q) } else { nav.message = "" }
+        if chosen { return }
+        results = (res?.mapItems ?? []).map { .apple($0) }
+        if results.isEmpty { nav.message = Lf("Không tìm thấy kết quả cho \"%@\".", q) } else { nav.message = warn }
+    }
+
+    private var here: (lat: Double, lon: Double)? { loc.location.map { ($0.coordinate.latitude, $0.coordinate.longitude) } }
+
+    /// Goi y ngay khi dang go: doi ngung tay 0,45 giay va du 3 chu moi hoi (moi lan hoi tinh mot luot cua VIETMAP).
+    private func suggest(_ text: String) {
+        typing?.cancel()
+        let q = text.trimmingCharacters(in: .whitespaces), key = VietMapKey.value
+        guard focused, q.count >= 3, !key.isEmpty, !nav.isNavigating else { return }
+        chosen = false
+        typing = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            if Task.isCancelled { return }
+            let r = await VietMap.search(q, near: here, key: key)
+            if Task.isCancelled || chosen { return }
+            if case .success(let hits) = r, !hits.isEmpty { results = hits.map { .vietmap($0) } }
+        }
+    }
+
+    /// Ket qua cua VIETMAP chua co toa do: hoi them roi doi sang MKMapItem nhu cua Apple.
+    @MainActor
+    private func mapItem(_ f: Found) async -> MKMapItem? {
+        switch f {
+        case .apple(let m): return m
+        case .vietmap(let h):
+            searching = true
+            defer { searching = false }
+            switch await VietMap.place(h, key: VietMapKey.value) {
+            case .success(let p):
+                let m = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: p.lat, longitude: p.lon)))
+                m.name = p.name
+                return m
+            case .failure(let e):
+                nav.message = L(e.text)
+                return nil
+            }
+        }
     }
 
     // MARK: Bang duoi
@@ -209,7 +289,8 @@ struct ContentView: View {
                         Spacer()
                     }
                     if plan.source != .apple {
-                        Text(plan.source == .bike ? L("Đường cho xe máy • dữ liệu © OpenStreetMap") : L("Dữ liệu đường © OpenStreetMap"))
+                        Text(plan.source == .vietmap ? L("Đường cho xe máy • dữ liệu VIETMAP")
+                             : plan.source == .bike ? L("Đường cho xe máy • dữ liệu © OpenStreetMap") : L("Dữ liệu đường © OpenStreetMap"))
                             .font(.caption).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }

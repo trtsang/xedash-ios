@@ -453,5 +453,56 @@ do {
     if case .ok = run([reply(long, many)]) { check(((asked[1]["exclude_locations"] as? [Any])?.count ?? 99) <= 45, "may chu chi nhan 50 diem") } else { check(false, "phai co duong") }
 }
 
+// ---------------------------------------------------------------- VIETMAP
+do {
+    let f = EnuFrame(lat: 21, lon: 105.8)
+    func e(_ v: Int) -> String { var u = v < 0 ? ~(v << 1) : v << 1, o = ""; while u >= 32 { o.unicodeScalars.append(UnicodeScalar(UInt8((32 | (u & 31)) + 63))); u >>= 5 }; o.unicodeScalars.append(UnicodeScalar(UInt8(u + 63))); return o }
+    func poly(_ p: [Vec2]) -> String { var s = "", a = 0, b = 0; for q in p { let x = Int((f.lat(q.y) * 1e5).rounded()), y = Int((f.lon(q.x) * 1e5).rounded()); s += e(x - a) + e(y - b); a = x; b = y }; return s }
+    func step(_ sign: Int, _ at: Int, _ to: Int, _ name: String, _ text: String = "", _ d: Double = 100) -> [String: Any] { ["distance": d, "heading": 0, "sign": sign, "interval": [at, to], "text": text, "time": 1000, "street_name": name] }
+    func body(_ p: [Vec2], _ ins: [[String: Any]], code: String = "OK") -> Data {
+        try! JSONSerialization.data(withJSONObject: ["license": "vietmap", "code": code, "paths": [["distance": 1, "time": 351400, "points_encoded": true, "points": poly(p), "instructions": ins]]] as [String: Any])
+    }
+    // Thang 300 m, re phai 400 m, re trai gap khuc, vong xuyen, toi dich. Co mot diem trung nhau o giua de thu doi chi so.
+    let p = [Vec2(0, 0), Vec2(0, 150), Vec2(0, 150), Vec2(0, 300), Vec2(400, 300), Vec2(400, 700), Vec2(430, 720), Vec2(830, 720)]
+    let ok = body(p, [step(0, 0, 3, "Đường Một", "Tiếp tục"), step(2, 3, 4, "Đường Hai", "Rẽ phải"), step(-2, 4, 5, "Đường Ba", "Rẽ trái"),
+                      step(6, 5, 7, "Đường Bốn", "Tại vòng xuyến, đi theo lối ra thứ 2 vào Đường Bốn"), step(4, 7, 7, "", "Đến nơi")])
+    if case .success(let r) = VietMap.read(ok, destination: "Nhà") {
+        let m = r.mans.filter { $0.type != .none }
+        check(r.lat.count == 7 && abs(r.lat[0] - 21) < 2e-5 && abs(r.lon[0] - 105.8) < 2e-5, "5 so le, bo diem trung: \(r.lat.count) \(r.lat[0])")
+        check(abs(r.totalM - 1536) < 6 && abs(r.timeS - 351.4) < 0.01, "dai \(r.totalM) giay \(r.timeS)")
+        check(m.map { $0.type } == [.right, .left, .roundabout, .arrive], "cho re \(m.map { $0.type })")
+        check(m.map { $0.index } == [2, 3, 4, 6] && m[0].name == TurnText.tidy("Đường Hai") && m[2].exitNo == 2 && m[3].name == "Nhà", "vi tri / ten \(m.map { $0.index })")
+        check(r.mans.first?.type == NavTurn.none && r.mans.first?.name == TurnText.tidy("Đường Một"), "ten duong dau tien")
+    } else { check(false, "phai doc duoc") }
+    for (s, want) in [(-98, NavTurn.uTurn), (-8, .uTurn), (8, .uTurnRight), (-3, .sharpLeft), (3, .sharpRight)] { check(Valhalla.turn(VietMap.valhallaType(s), near: 0) == want, "ma \(s)") }
+    check(Valhalla.turn(VietMap.valhallaType(77), near: 0) == nil && Valhalla.turn(VietMap.valhallaType(77), near: -90) == .left, "ma la: theo hinh dang duong")
+    check(VietMap.exitNumber("Đi theo lối ra thứ 3") == 3 && VietMap.exitNumber("Rẽ phải vào đường 30") == 0, "loi ra")
+    func fail(_ d: Data) -> VietMap.Failure? { if case .failure(let x) = VietMap.read(d, destination: "") { return x }; return nil }
+    check(fail(body(p, [], code: "ZERO_RESULTS")) == .noPath && fail(body(p, [], code: "OVER_DAILY_LIMIT")) == .quota && fail(body(p, [], code: "INVALID_REQUEST")) == .server(200), "ma loi")
+    check(fail(Data("Your request is limited".utf8)) == .unreadable && fail(Data("{}".utf8)) == .noPath && fail(body([Vec2(0, 0)], [step(0, 0, 0, "")])) == .unreadable, "rac")
+    _ = VietMap.read(body(p, [step(2, 99, 120, "x"), step(2, -4, 1, "y")]), destination: "")          // chi so ngoai tuyen: khong sap
+
+    var urls: [String] = []
+    func with<T>(_ code: Int, _ d: Data?, _ job: @escaping () async -> T) -> T {
+        VietMap.testFetch = { u in urls.append(u.absoluteString); return (code, d) }
+        var out: T!
+        syncWait { out = await job() }
+        VietMap.testFetch = nil
+        return out
+    }
+    let list = Data("[{\"ref_id\":\"auto:AB+/=c\",\"distance\":1.25,\"address\":\"Phường Chợ Quán\",\"name\":\"197 Trần Phú\",\"display\":\"197 Trần Phú, Phường Chợ Quán\"},{\"name\":\"khong co ref\"},{\"ref_id\":\"auto:2\",\"name\":\"\",\"display\":\"Hồ Gươm\",\"address\":null,\"distance\":null}]".utf8)
+    let found = with(200, list) { await VietMap.search("phở & bún + 1", near: (21.0285, 105.8522), key: "K1") }
+    if case .success(let h) = found { check(h.count == 2 && h[0].km == 1.25 && h[1].name == "Hồ Gươm" && h[1].km == nil, "ket qua \(h)") } else { check(false, "tim") }
+    check(urls[0].hasPrefix("https://maps.vietmap.vn/api/autocomplete/v4?text=ph%E1%BB%9F%20%26%20b%C3%BAn%20%2B%201&") && urls[0].contains("focus=21.028500,105.852200") && urls[0].hasSuffix("apikey=K1"), urls[0])
+    let hit = VietMap.Hit(ref: "auto:AB+/=c", name: "197 Trần Phú", address: "", km: nil)
+    if case .success(let q) = with(200, Data("{\"display\":\"x\",\"lat\":10.759222947000069,\"lng\":106.67590269100003}".utf8), { await VietMap.place(hit, key: "K1") }) { check(abs(q.lat - 10.7592229) < 1e-6 && q.name == "197 Trần Phú", "toa do") } else { check(false, "place") }
+    check(urls[1].contains("refid=auto%3AAB%2B%2F%3Dc&"), urls[1])
+    _ = with(200, ok) { await VietMap.route(from: (21, 105.8), heading: -10, to: (21.02, 105.82), destination: "", key: "K1", timeout: 5) }
+    check(urls[2].contains("route/v4?point=21.000000,105.800000&point=21.020000,105.820000&vehicle=motorcycle") && urls[2].contains("heading=350"), urls[2])
+    for (code, want) in [(0, VietMap.Failure.offline), (401, .badKey), (423, .quota), (429, .busy), (500, .server(500))] {
+        if case .failure(let x) = with(code, Data("Your request is limited".utf8), { await VietMap.search("abc", near: nil, key: "K1") }) { check(x == want, "HTTP \(code)") } else { check(false, "HTTP \(code)") }
+    }
+}
+
 print("\(checks) kiem tra, \(fails) loi")
 exit(fails == 0 ? 0 : 1)

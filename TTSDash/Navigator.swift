@@ -258,17 +258,30 @@ final class Navigator: ObservableObject {
     /// Huong xe dang chay (nil = dung yen / khong ro): Valhalla dung no de khong bat quay dau.
     private static func heading(_ g: GpsSample?) -> Double? { g.flatMap { $0.speed > 2.2 && $0.course >= 0 ? $0.course : nil } }
 
-    /// Duong cho XE MAY (OpenStreetMap). plan = nil: chua co duong, kem loi bao cho nguoi dung; retry: nen hoi lai sau (mang yeu / may chu ban).
+    /// Duong cho XE MAY: VIETMAP neu da co khoa, khong duoc thi OpenStreetMap. plan = nil: chua co duong, kem loi bao cho nguoi dung; retry: nen hoi lai sau (mang yeu / may chu ban).
     @MainActor
     private func bikePlan(from s: CLLocationCoordinate2D, heading: Double?, to dest: MKMapItem, avoidToll: Bool, timeout: Double) async -> (plan: RoutePlan?, note: String, retry: Bool) {
         let c = dest.placemark.coordinate, log = AppLog.shared
+        var vmNote = ""
+        let key = VietMapKey.value
+        if !key.isEmpty {
+            switch await VietMap.route(from: (s.latitude, s.longitude), heading: heading, to: (c.latitude, c.longitude), destination: dest.name ?? "Đích",
+                                       key: key, timeout: timeout > 7 ? 6 : 3) {
+            case .success(let i):
+                log.add("TUYEN", "VIETMAP trả về đường cho xe máy \(safeInt(i.totalM)) m")
+                return (RoutePlan(input: i, note: "VIETMAP, đường cho xe máy", source: .vietmap), "", false)
+            case .failure(let f):
+                log.add("TUYEN", "VIETMAP: \(f.text)")
+                if f == .badKey || f == .quota { vmNote = L(f.text) + " " + L("Đang dùng đường của OpenStreetMap.") }   // viec nguoi dung phai tu sua: bao len man hinh
+            }
+        }
         let r = await Valhalla.bikeRoute(from: (s.latitude, s.longitude), heading: heading, to: (c.latitude, c.longitude), destination: dest.name ?? "Đích",
                                          avoidToll: avoidToll, english: AppLang.code == "en", timeout: timeout)
         switch r {
         case .ok(let a):
             log.add("TUYEN", "OpenStreetMap trả về đường cho xe máy \(safeInt(a.route.totalM)) m" + (a.motorwayM > 0 ? ", vẫn còn \(safeInt(a.motorwayM)) m cao tốc" : ""))
             return (RoutePlan(input: a.route, note: "OpenStreetMap, đường cho xe máy", source: .bike),
-                    a.motorwayM > 0 ? L("Đường này vẫn còn đoạn cao tốc vì không tìm được đường tránh. Hãy để ý biển cấm xe máy.") : "", false)
+                    a.motorwayM > 0 ? L("Đường này vẫn còn đoạn cao tốc vì không tìm được đường tránh. Hãy để ý biển cấm xe máy.") : vmNote, false)
         case .noPath:
             log.add("TUYEN", "OpenStreetMap: không có đường nào cho xe máy tới đích")
             return (nil, L("Không có đường nào tránh hết đoạn cấm xe máy, đang dùng đường của Apple Maps. Hãy để ý biển cấm."), false)
@@ -280,7 +293,7 @@ final class Navigator: ObservableObject {
 
     /// reroute: vi tri + huong luc xe roi tuyen (nil = tinh duong binh thuong). Tuyen cu giu nguyen cho toi khi co tuyen moi.
     ///
-    /// "Tránh đường cấm xe máy" BAT (mac dinh): lay duong cho xe may tu OpenStreetMap; Apple Maps duoc hoi CUNG LUC lam phuong an du phong nen
+    /// "Tránh đường cấm xe máy" BAT (mac dinh): lay duong cho xe may tu VIETMAP (co khoa) hoac OpenStreetMap; Apple Maps duoc hoi CUNG LUC lam phuong an du phong nen
     /// may chu kia hong cung khong phai cho them. MapKit chi tinh duong cho o to, khong co cach nao bao no tranh duong cam xe may.
     ///
     /// TAT: Apple Maps truoc. Valhalla chi khi Apple khong tra loi duoc, hoac khi vua lo cho re ma Apple bat quay dau: MapKit khong nhan huong
