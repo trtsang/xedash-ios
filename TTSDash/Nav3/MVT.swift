@@ -16,23 +16,26 @@ struct TileShape {
 
 struct TileID: Hashable {
     var x: Int, y: Int
-    static let zoom = 14
-    private static let n = Double(1 << zoom)
+    var z = 14                              // OpenFreeMap 14; VIETMAP 15 (hem nho chi co o muc 15)
+    private var n: Double { Double(1 << z) }
 
-    static func containing(lat: Double, lon: Double) -> TileID {
+    static func containing(lat: Double, lon: Double, z: Int = 14) -> TileID {
+        let n = Double(1 << z)
         let la = max(-85.05, min(85.05, lat)) * .pi / 180
         let fx = (lon + 180) / 360 * n, fy = (1 - log(tan(la) + 1 / cos(la)) / .pi) / 2 * n
-        return TileID(x: max(0, min(Int(n) - 1, Int(fx.rounded(.down)))), y: max(0, min(Int(n) - 1, Int(fy.rounded(.down)))))
+        return TileID(x: max(0, min(Int(n) - 1, Int(fx.rounded(.down)))), y: max(0, min(Int(n) - 1, Int(fy.rounded(.down)))), z: z)
     }
     /// Goc tren trai cua o (kinh do, vi do); px, py: vi tri trong o 0...1
     func lonLat(_ px: Double, _ py: Double) -> (Double, Double) {
-        let lon = (Double(x) + px) / TileID.n * 360 - 180
-        let m = Double.pi * (1 - 2 * (Double(y) + py) / TileID.n)
+        let lon = (Double(x) + px) / n * 360 - 180
+        let m = Double.pi * (1 - 2 * (Double(y) + py) / n)
         return (lon, atan(sinh(m)) * 180 / .pi)
     }
 }
 
-/// Bo doc Mapbox Vector Tile (protobuf) toi thieu cho luoc do OpenMapTiles (OpenFreeMap): chi lay lop transportation, water, landcover, park.
+/// Bo doc Mapbox Vector Tile (protobuf) toi thieu. Hai luoc do:
+/// - openMapTiles (OpenFreeMap): lop transportation, water, landcover, park
+/// - vietmap: lop road, water, landuse (doc tu kieu ban do "tm" cua VIETMAP, 01/2027)
 /// Du lieu hong thi dung lai va tra ve phan da doc duoc (khong bao gio sap).
 enum MVT {
     struct Reader {
@@ -82,10 +85,14 @@ enum MVT {
     }
 
     private enum Value { case str(String), num(Double) }
-    private static let layers: Set<String> = ["transportation", "water", "landcover", "park"]
+    enum Schema {
+        case openMapTiles, vietmap
+        var layers: Set<String> { self == .vietmap ? ["road", "water", "landuse"] : ["transportation", "water", "landcover", "park"] }
+    }
 
     /// Chi giu cac lop can ve. O giua Ha Noi 671 KB (hang nghin quan xa, so nha) con ~60 KB: do ton cho tren may, lan sau giai ma nhanh hon.
-    static func strip(_ d: Data) -> Data {
+    static func strip(_ d: Data, _ schema: Schema = .openMapTiles) -> Data {
+        let layers = schema.layers
         var out = Data()
         d.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
             let b = raw.bindMemory(to: UInt8.self)
@@ -106,7 +113,7 @@ enum MVT {
         return out
     }
 
-    static func decode(_ d: Data, tile: TileID) -> [TileShape] {
+    static func decode(_ d: Data, tile: TileID, _ schema: Schema = .openMapTiles) -> [TileShape] {
         var out: [TileShape] = []
         d.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
             let b = raw.bindMemory(to: UInt8.self)
@@ -114,7 +121,7 @@ enum MVT {
             while let f = r.field() {
                 if f.num == 3, f.wire == 2 {
                     guard let l = r.block() else { break }
-                    layer(l, tile: tile, out: &out)
+                    layer(l, schema, tile: tile, out: &out)
                 } else {
                     r.skip(f.wire)
                 }
@@ -123,7 +130,7 @@ enum MVT {
         return out
     }
 
-    private static func layer(_ r0: Reader, tile: TileID, out: inout [TileShape]) {
+    private static func layer(_ r0: Reader, _ schema: Schema, tile: TileID, out: inout [TileShape]) {
         // Luot 1: ten lop (de bo qua nhanh cac lop khong can), khoa, gia tri, extent
         var r = r0
         var name = ""
@@ -135,7 +142,7 @@ enum MVT {
             case (1, 2):
                 guard let s = r.block() else { return }
                 name = String(decoding: s.data, as: UTF8.self)
-                if !layers.contains(name) { return }
+                if !schema.layers.contains(name) { return }
             case (2, 2):
                 guard let s = r.block() else { return }
                 feats.append(s)
@@ -184,7 +191,7 @@ enum MVT {
             if !r.ok { return }
         }
         guard var g = geom else { return }
-        var cls = "", sub = "", service = "", ramp = false
+        var cls = "", sub = "", service = "", ramp = false, brunnel = 0.0
         if var t = tags {
             while t.p < t.end {
                 let k = Int(truncatingIfNeeded: t.varint()), v = Int(truncatingIfNeeded: t.varint())
@@ -194,6 +201,7 @@ enum MVT {
                 case ("subclass", .str(let s)): sub = s
                 case ("service", .str(let s)): service = s
                 case ("ramp", .num(let n)): ramp = n != 0
+                case ("brunnel", .num(let n)): brunnel = n           // VIETMAP: 1 cau, 2 ham, 9 dang thi cong
                 default: break
                 }
             }
@@ -203,11 +211,18 @@ enum MVT {
         if layer == "transportation" {
             guard type == 2, let c = roadClass(cls, sub, service, ramp) else { return }
             code = c
+        } else if layer == "road" {
+            guard type == 2, brunnel != 9, let c = vietmapRoad(cls, ramp) else { return }
+            code = c
         } else {
             guard type == 3 else { return }
             if layer == "water" {
                 if cls == "swimming_pool" { return }
                 code = 8
+            } else if layer == "landuse" {
+                guard ["wood", "national_park", "park", "grass", "theme_park"].contains(cls) else { return }
+                code = 9
+                minArea = cls == "grass" ? 4000 : 500
             } else if layer == "park" {
                 if cls == "aboriginal_lands" { return }
                 code = 9
@@ -253,7 +268,7 @@ enum MVT {
         }
         // Da giac: vong ngoai co dien tich duong (theo he truc y huong xuong cua MVT), vong trong (dao, lo) am. Noi lo vao vong ngoai bang mot
         // "cau" di roi ve cung duong: to theo luat chan / le thi cau tu triet tieu.
-        let side = 2446.0 * cos(tile.lonLat(0.5, 0.5).1 * .pi / 180), unit = side * side        // canh o z14 (m)
+        let side = 40_075_017.0 / Double(1 << tile.z) * cos(tile.lonLat(0.5, 0.5).1 * .pi / 180), unit = side * side        // canh o (m)
         var outer: [(Double, Double)] = []
         func done() {
             if outer.count >= 3 {
@@ -271,7 +286,7 @@ enum MVT {
                 if !small { outer = l }
             } else if small {
                 continue                    // lo ben trong mot manh da bo
-            } else if abs(a) > 0.0003, let f = outer.first, let h = l.first {       // lo > ~1700 m2 (o z14 ~2,4 km)
+            } else if abs(a) * unit > 1700, let f = outer.first, let h = l.first {       // lo > 1700 m2
                 outer.append(f)
                 outer.append(contentsOf: l)
                 outer.append(h)
@@ -301,6 +316,18 @@ enum MVT {
         case "track": return 0
         case "path": return sub == "path" || sub == "pedestrian" || sub.isEmpty ? 0 : nil     // bo via he, bac thang, duong xe dap rieng
         default: return nil                                                                    // duong sat, pha, duong dang thi cong...
+        }
+    }
+
+    /// Lop "road" cua VIETMAP. "path" la hem nho (rat nhieu trong pho), xe may di duoc.
+    static func vietmapRoad(_ cls: String, _ ramp: Bool) -> UInt8? {
+        switch cls {
+        case "motorway", "trunk": return ramp ? 3 : 4
+        case "primary", "secondary": return ramp ? 2 : 3
+        case "tertiary": return 2
+        case "minor": return 1
+        case "path", "pedestrian": return 0
+        default: return nil                 // pha, duong dang thi cong (*_construction)
         }
     }
 

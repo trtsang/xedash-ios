@@ -17,12 +17,27 @@ final class MapTileStore {
     static let tileJSON = "https://tiles.openfreemap.org/planet"
     /// Dong ghi cong bat buoc cua OpenFreeMap.
     static let attribution = "OpenFreeMap © OpenMapTiles, Data from OpenStreetMap"
+
+    /// Noi lay o ban do. `index`: TileJSON (khoa "tiles") hoac style JSON (sources.*.tiles). Dia chi cua VIETMAP co the kem khoa -> khong ghi nhat ky, khong luu xuong may.
+    struct Source {
+        var id: String                      // doi id = doi nguon
+        var name: String
+        var folder: String
+        var zoom: Int
+        var schema: MVT.Schema
+        var index: String
+        var header: String? = nil           // Authorization (khi di qua may chu rieng)
+        var suffix = ""                     // noi vao dia chi o neu mau chua co khoa
+        var days = 30.0
+        var isPrivate = false
+        static let openFreeMap = Source(id: "ofm", name: "OpenFreeMap", folder: "ofm14", zoom: 14, schema: .openMapTiles, index: MapTileStore.tileJSON)
+    }
     private static let maxParallel = 3
-    private static let maxPrefetch = 120                    // o vector doc tuyen tai truoc cho moi chuyen (o noi thanh ~0,2-0,4 MB qua mang)
+    private static let maxPrefetch = 120                    // muc 15: gap doi; o vector doc tuyen tai truoc cho moi chuyen (o noi thanh ~0,2-0,4 MB qua mang)
     private static let maxPrefetchBytes = 60_000_000        // tinh theo kich thuoc da giai nen
     private static let diskLimit = 60_000_000               // ~1000 o
-    private static let maxAge = 30.0 * 86_400               // o cu hon: van dung, nhung tai lai khi co mang
-    private static let keepDecoded = 6
+    private var maxAge: Double { source.days * 86_400 }     // o cu hon: van dung, nhung tai lai khi co mang
+    private var keepDecoded: Int { source.zoom > 14 ? 14 : 6 }
 
     // MARK: Trang thai cho luong chinh
 
@@ -41,7 +56,11 @@ final class MapTileStore {
 
     private let q = DispatchQueue(label: "ttsdash.tiles", qos: .utility)
     private let fetch: Fetch
-    private let dir: URL
+    private var dir: URL
+    private let root: URL
+    private var source = Source.openFreeMap
+    private var refused: Set<String> = []                   // nguon tu choi khoa: lan chay nay khong dung nua
+    private var trip: (lat: [Double], lon: [Double]) = ([], [])
     private let clock: () -> Double
     private var gen = 0
     private var frame: EnuFrame?
@@ -70,7 +89,8 @@ final class MapTileStore {
     private var statTiles = 0, statBytes = 0, statFails = 0, statCells = 0, statMs = 0.0
 
     init(directory: URL? = nil, fetch: Fetch? = nil, clock: @escaping () -> Double = { Date().timeIntervalSince1970 }) {
-        dir = directory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("ofm14", isDirectory: true)
+        root = directory?.deletingLastPathComponent() ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        dir = directory ?? root.appendingPathComponent("ofm14", isDirectory: true)
         self.fetch = fetch ?? MapTileStore.testFetch ?? MapTileStore.network()
         self.clock = clock
     }
@@ -86,8 +106,12 @@ final class MapTileStore {
         c.httpAdditionalHeaders = ["User-Agent": "TTSDash/\(v) (iOS; e-bike display; github.com/trtsang/xedash-ios)"]
         let s = URLSession(configuration: c)
         return { url, done in
-            guard let u = URL(string: url) else { done(-1, nil); return }
-            s.dataTask(with: u) { d, r, _ in done((r as? HTTPURLResponse)?.statusCode ?? 0, d) }.resume()
+            // "dia chi\nAuthorization": dau de chi co khi di qua may chu rieng
+            let part = url.split(separator: "\n", maxSplits: 1).map(String.init)
+            guard let u = URL(string: part[0]) else { done(-1, nil); return }
+            var r = URLRequest(url: u)
+            if part.count > 1 { r.setValue(part[1], forHTTPHeaderField: "Authorization") }
+            s.dataTask(with: r) { d, r, _ in done((r as? HTTPURLResponse)?.statusCode ?? 0, d) }.resume()
         }
     }
 
@@ -127,6 +151,36 @@ final class MapTileStore {
             self.fallbackCenter = nil
         }
     }
+    /// Chon nguon ban do. Goi truoc begin / prefetch; cung nguon thi khong lam gi.
+    func use(_ s: Source) {
+        q.async {
+            if self.refused.contains(s.id) { self.change(.openFreeMap) } else { self.change(s) }
+        }
+    }
+    private func change(_ s: Source) {
+        if s.id == source.id { return }
+        source = s
+        dir = root.appendingPathComponent(s.folder, isDirectory: true)
+        decoded = [:]; onDisk = [:]; diskReady = false
+        emptyTiles = []; refreshed = []; loading = []
+        template = nil; templateAt = 0; templateLoading = false
+        failStreak = 0; retryAt = 0
+        done = []; provisional = []; urgent = []; ahead = []
+        prefetchBytes = 0
+        setFailing(false)
+        log("nguồn bản đồ: \(s.name)")
+        if frame != nil { schedule() }
+    }
+    /// Nguon bao khoa sai / het luot: chuyen han sang OpenFreeMap, tai truoc lai ca tuyen.
+    private func refuse(_ code: Int) -> Bool {
+        guard source.id != Source.openFreeMap.id, [401, 402, 403, 423].contains(code) else { return false }
+        log("\(source.name) từ chối (mã \(code)), dùng bản đồ OpenFreeMap")
+        refused.insert(source.id)
+        change(.openFreeMap)
+        if !trip.lat.isEmpty { ahead = MapTileStore.tiles(alongLat: trip.lat, lon: trip.lon, limit: MapTileStore.maxPrefetch) }
+        pump()
+        return true
+    }
     /// Cac o 512 m board can, quan trong nhat truoc.
     func want(_ list: [CellID]) {
         q.async {
@@ -137,7 +191,8 @@ final class MapTileStore {
     /// Tai truoc o vector doc ca tuyen (goi khi vua co tuyen, luc con mang tot).
     func prefetch(lat: [Double], lon: [Double]) {
         q.async {
-            self.ahead = MapTileStore.tiles(alongLat: lat, lon: lon, limit: MapTileStore.maxPrefetch)
+            self.trip = (lat, lon)
+            self.ahead = MapTileStore.tiles(alongLat: lat, lon: lon, limit: MapTileStore.maxPrefetch * (self.source.zoom > 14 ? 2 : 1), zoom: self.source.zoom)
             self.prefetchBytes = 0
             self.pump()
         }
@@ -153,7 +208,7 @@ final class MapTileStore {
     }
     func statLine(_ done: @escaping (String) -> Void) {
         q.async {
-            let s = "bản đồ OpenFreeMap: tải \(self.statTiles) ô (\(self.statBytes / 1024) KB), lỗi \(self.statFails), trên máy \(self.onDisk.count) ô, dựng \(self.statCells) ô nhỏ (\(Int(self.statMs)) ms), chờ \(self.urgent.count)+\(self.ahead.count)"
+            let s = "bản đồ \(self.source.name): tải \(self.statTiles) ô (\(self.statBytes / 1024) KB), lỗi \(self.statFails), trên máy \(self.onDisk.count) ô, dựng \(self.statCells) ô nhỏ (\(Int(self.statMs)) ms), chờ \(self.urgent.count)+\(self.ahead.count)"
             DispatchQueue.main.async { done(s) }
         }
     }
@@ -161,19 +216,19 @@ final class MapTileStore {
     // MARK: Cat o
 
     /// O vector doc tuyen, theo thu tu di; ca o ben canh neu tuyen di sat mep (duong nhanh ben kia mep cung can).
-    static func tiles(alongLat lat: [Double], lon: [Double], limit: Int, margin: Double = 350) -> [TileID] {
+    static func tiles(alongLat lat: [Double], lon: [Double], limit: Int, margin: Double = 350, zoom: Int = 14) -> [TileID] {
         var out: [TileID] = [], seen = Set<TileID>()
         guard let la0 = lat.first else { return out }
         let dy = margin / 111_000, dx = margin / (111_000 * max(0.2, cos(la0 * .pi / 180)))
         func add(_ la: Double, _ lo: Double) {
             for (a, b) in [(0.0, 0.0), (dy, 0), (-dy, 0), (0, dx), (0, -dx)] {
-                let t = TileID.containing(lat: la + a, lon: lo + b)
+                let t = TileID.containing(lat: la + a, lon: lo + b, z: zoom)
                 if seen.insert(t).inserted { out.append(t) }
             }
         }
         for i in lat.indices {
             if i > 0 {                                      // doan dai: chen diem giua de khong nhay qua o nao
-                let n = Int(max(abs(lat[i] - lat[i - 1]), abs(lon[i] - lon[i - 1])) / 0.004)
+                let n = Int(max(abs(lat[i] - lat[i - 1]), abs(lon[i] - lon[i - 1])) / (zoom > 14 ? 0.002 : 0.004))
                 if n > 0 { for k in 1...min(n, 500) { let t = Double(k) / Double(n + 1); add(lat[i - 1] + (lat[i] - lat[i - 1]) * t, lon[i - 1] + (lon[i] - lon[i - 1]) * t) } }
             }
             add(lat[i], lon[i])
@@ -182,11 +237,11 @@ final class MapTileStore {
         return Array(out.prefix(limit))
     }
     /// O vector phu len mot o 512 m (1, 2 hoac 4 o).
-    static func tiles(of c: CellID, _ f: EnuFrame) -> [TileID] {
+    static func tiles(of c: CellID, _ f: EnuFrame, zoom: Int = 14) -> [TileID] {
         let x0 = Double(c.x) * CellID.size, y0 = Double(c.y) * CellID.size, m = 2.0
-        let a = TileID.containing(lat: f.lat(y0 + CellID.size + m), lon: f.lon(x0 - m)), b = TileID.containing(lat: f.lat(y0 - m), lon: f.lon(x0 + CellID.size + m))
+        let a = TileID.containing(lat: f.lat(y0 + CellID.size + m), lon: f.lon(x0 - m), z: zoom), b = TileID.containing(lat: f.lat(y0 - m), lon: f.lon(x0 + CellID.size + m), z: zoom)
         var out: [TileID] = []
-        for y in min(a.y, b.y)...max(a.y, b.y) { for x in min(a.x, b.x)...max(a.x, b.x) { out.append(TileID(x: x, y: y)) } }
+        for y in min(a.y, b.y)...max(a.y, b.y) { for x in min(a.x, b.x)...max(a.x, b.x) { out.append(TileID(x: x, y: y, z: zoom)) } }
         return out
     }
 
@@ -206,7 +261,7 @@ final class MapTileStore {
         var more = false
         for c in wanted where !done.contains(c) {
             var parts: [[TileShape]] = [], missing = false
-            for t in MapTileStore.tiles(of: c, f) {
+            for t in MapTileStore.tiles(of: c, f, zoom: source.zoom) {
                 if let a = features(t) { if !a.isEmpty { parts.append(a) } } else {
                     missing = true
                     if !need.contains(t) { need.append(t) }
@@ -255,9 +310,9 @@ final class MapTileStore {
             onDisk[t] = nil
             return nil
         }
-        let feats = MVT.decode(d, tile: t)
+        let feats = MVT.decode(d, tile: t, source.schema)
         decoded[t] = (feats, useTick)
-        if decoded.count > MapTileStore.keepDecoded, let old = decoded.min(by: { $0.value.used < $1.value.used })?.key { decoded[old] = nil }
+        if decoded.count > keepDecoded, let old = decoded.min(by: { $0.value.used < $1.value.used })?.key { decoded[old] = nil }
         return feats
     }
 
@@ -275,7 +330,7 @@ final class MapTileStore {
             let n = u.deletingPathExtension().lastPathComponent.split(separator: "_").compactMap { Int($0) }
             guard u.pathExtension == "pbf", n.count == 2, let v = try? u.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]) else { continue }
             let size = v.fileSize ?? 0
-            onDisk[TileID(x: n[0], y: n[1])] = (v.contentModificationDate?.timeIntervalSince1970 ?? 0, size)
+            onDisk[TileID(x: n[0], y: n[1], z: source.zoom)] = (v.contentModificationDate?.timeIntervalSince1970 ?? 0, size)
             total += size
         }
         if total > MapTileStore.diskLimit {                 // qua day: bo cac o cu nhat
@@ -286,6 +341,7 @@ final class MapTileStore {
                 if total < MapTileStore.diskLimit * 3 / 4 { break }
             }
         }
+        if source.isPrivate { return }                       // mau dia chi co khoa: moi lan chay hoi lai, khong ghi xuong may
         let ud = UserDefaults.standard
         template = ud.string(forKey: "ofm.template")
         templateAt = ud.double(forKey: "ofm.at")
@@ -311,7 +367,7 @@ final class MapTileStore {
         guard prefetchBytes < MapTileStore.maxPrefetchBytes else { return nil }
         while let t = ahead.first {
             if loading.contains(t) || emptyTiles.contains(t) { ahead.removeFirst(); continue }
-            if let d = onDisk[t], now - d.at < MapTileStore.maxAge || refreshed.contains(t) { ahead.removeFirst(); continue }
+            if let d = onDisk[t], now - d.at < maxAge || refreshed.contains(t) { ahead.removeFirst(); continue }
             return t
         }
         return nil
@@ -321,10 +377,11 @@ final class MapTileStore {
         loading.insert(t)
         refreshed.insert(t)
         if ahead.first == t { ahead.removeFirst() }
-        let url = tpl.replacingOccurrences(of: "{z}", with: "\(TileID.zoom)").replacingOccurrences(of: "{x}", with: "\(t.x)").replacingOccurrences(of: "{y}", with: "\(t.y)")
-        fetch(url) { code, body in
+        let url = MapTileStore.fill(tpl, t)
+        let id = source.id
+        fetch(signed(url)) { code, body in
             let d = body.flatMap(MapTileStore.gunzip)
-            self.q.async { self.arrived(t, code, d) }
+            self.q.async { if id == self.source.id { self.arrived(t, code, d) } }
         }
     }
 
@@ -336,12 +393,12 @@ final class MapTileStore {
             statTiles += 1
             statBytes += d.count
             prefetchBytes += d.count
-            let slim = MVT.strip(d)
+            let slim = MVT.strip(d, source.schema)
             do {
                 try slim.write(to: file(t), options: .atomic)
                 onDisk[t] = (now, slim.count)
             } catch {                                       // het cho tren may: giu tam trong bo nho
-                decoded[t] = (MVT.decode(slim, tile: t), useTick)
+                decoded[t] = (MVT.decode(slim, tile: t, source.schema), useTick)
             }
             if onDisk[t] != nil { decoded[t] = nil }
         } else if code == 200 || code == 204 || code == 404 {
@@ -354,6 +411,8 @@ final class MapTileStore {
             } else if onDisk[t] == nil {
                 emptyTiles.insert(t)
             }
+        } else if refuse(code) {
+            return
         } else {
             statFails += 1
             failure(code)
@@ -387,17 +446,23 @@ final class MapTileStore {
     private func loadTemplate() {
         if templateLoading { return }
         templateLoading = true
-        fetch(MapTileStore.tileJSON) { code, body in
+        let src = source
+        fetch(signed(src.index)) { code, body in
             self.q.async {
+                guard src.id == self.source.id else { return }
                 self.templateLoading = false
                 if code == 200, let d = body.flatMap(MapTileStore.gunzip), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-                   let u = (o["tiles"] as? [String])?.first, u.hasPrefix("https://"), u.contains("{z}"), u.contains("{x}"), u.contains("{y}") {
-                    if u != self.template { self.log("bản đồ OpenFreeMap: \(u)") }
+                   let u = MapTileStore.template(in: o).map({ $0 + ($0.contains("apikey=") ? "" : src.suffix) }), u.hasPrefix("https://"), u.contains("{z}"), u.contains("{x}"), u.contains("{y}") {
+                    if u != self.template { self.log("bản đồ \(src.name): \(u.split(separator: "?").first.map(String.init) ?? "")") }
                     self.template = u
                     self.templateAt = self.clock()
-                    UserDefaults.standard.set(u, forKey: "ofm.template")
-                    UserDefaults.standard.set(self.templateAt, forKey: "ofm.at")
+                    if !src.isPrivate {
+                        UserDefaults.standard.set(u, forKey: "ofm.template")
+                        UserDefaults.standard.set(self.templateAt, forKey: "ofm.at")
+                    }
                     self.success()
+                } else if self.refuse(code) {
+                    return
                 } else {
                     self.statFails += 1
                     self.failure(code)
@@ -406,6 +471,31 @@ final class MapTileStore {
                 self.pump()
             }
         }
+    }
+
+    /// Thu mot nguon: tai mot o o trung tam Ha Noi. Tra ve so net ve duoc, hoac so am cua ma loi HTTP.
+    static func probe(_ src: Source) async -> Int {
+        let get = testFetch ?? network(), sign = src.header.map { "\n" + $0 } ?? ""
+        func ask(_ u: String) async -> (Int, Data?) { await withCheckedContinuation { k in get(u + sign) { k.resume(returning: ($0, $1)) } } }
+        let (c, d) = await ask(src.index)
+        guard c == 200, let j = d.flatMap(gunzip), let o = (try? JSONSerialization.jsonObject(with: j)) as? [String: Any], let u = template(in: o) else { return -max(1, c) }
+        let t = TileID.containing(lat: 21.0285, lon: 105.8522, z: src.zoom)
+        let (c2, b) = await ask(fill(u + (u.contains("apikey=") ? "" : src.suffix), t))
+        guard c2 == 200, let p = b.flatMap(gunzip) else { return -max(1, c2) }
+        let n = MVT.decode(p, tile: t, src.schema).count
+        return n > 0 ? n : -200
+    }
+    private static func fill(_ u: String, _ t: TileID) -> String {
+        u.replacingOccurrences(of: "{z}", with: "\(t.z)").replacingOccurrences(of: "{x}", with: "\(t.x)").replacingOccurrences(of: "{y}", with: "\(t.y)")
+    }
+
+    private func signed(_ url: String) -> String { source.header.map { url + "\n" + $0 } ?? url }
+
+    /// Mau dia chi o: TileJSON, hoac style JSON (lay nguon vector dau tien co danh sach "tiles").
+    static func template(in o: [String: Any]) -> String? {
+        if let u = (o["tiles"] as? [String])?.first { return u }
+        let all = (o["sources"] as? [String: [String: Any]] ?? [:]).filter { $0.value["type"] as? String == "vector" }
+        return ((all["openmaptiles"] ?? all.sorted { $0.key < $1.key }.first?.value)?["tiles"] as? [String])?.first
     }
 
     /// May chu nen gzip va URLSession tu giai nen; phong khi thieu dau de Content-Encoding thi tu giai o day.

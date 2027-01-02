@@ -5,6 +5,6 @@ set -e
 LIVE=${LIVE:+$(cd "$(dirname "$LIVE")" && pwd)/$(basename "$LIVE")}
 cd "$(dirname "$0")/../.."
 OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT
-${SWIFTC:-swiftc} -O TTSDash/Nav3/{Nav3Wire,Nav3Route,TurnText,MVT,CellBuilder,Nav3Link,Nav3Driver,Valhalla,VietMap}.swift Tests/nav3/main.swift Tests/nav3/live.swift -o "$OUT/t"
+${SWIFTC:-swiftc} -O TTSDash/Nav3/{Nav3Wire,Nav3Route,TurnText,MVT,CellBuilder,Nav3Link,Nav3Driver,Valhalla,VietMap,MapTileStore}.swift Tests/nav3/main.swift Tests/nav3/live.swift -o "$OUT/t"
 if [ -n "$LIVE" ]; then "$OUT/t" --live > "$LIVE" 2>&1 || true; fi
 "$OUT/t"

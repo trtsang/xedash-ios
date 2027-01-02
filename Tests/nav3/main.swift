@@ -491,16 +491,77 @@ do {
         return out
     }
     let list = Data("[{\"ref_id\":\"auto:AB+/=c\",\"distance\":1.25,\"address\":\"Phường Chợ Quán\",\"name\":\"197 Trần Phú\",\"display\":\"197 Trần Phú, Phường Chợ Quán\"},{\"name\":\"khong co ref\"},{\"ref_id\":\"auto:2\",\"name\":\"\",\"display\":\"Hồ Gươm\",\"address\":null,\"distance\":null}]".utf8)
-    let found = with(200, list) { await VietMap.search("phở & bún + 1", near: (21.0285, 105.8522), key: "K1") }
+    let found = with(200, list) { await VietMap.search("phở & bún + 1", near: (21.0285, 105.8522), access: .key("K1")) }
     if case .success(let h) = found { check(h.count == 2 && h[0].km == 1.25 && h[1].name == "Hồ Gươm" && h[1].km == nil, "ket qua \(h)") } else { check(false, "tim") }
     check(urls[0].hasPrefix("https://maps.vietmap.vn/api/autocomplete/v4?text=ph%E1%BB%9F%20%26%20b%C3%BAn%20%2B%201&") && urls[0].contains("focus=21.028500,105.852200") && urls[0].hasSuffix("apikey=K1"), urls[0])
     let hit = VietMap.Hit(ref: "auto:AB+/=c", name: "197 Trần Phú", address: "", km: nil)
-    if case .success(let q) = with(200, Data("{\"display\":\"x\",\"lat\":10.759222947000069,\"lng\":106.67590269100003}".utf8), { await VietMap.place(hit, key: "K1") }) { check(abs(q.lat - 10.7592229) < 1e-6 && q.name == "197 Trần Phú", "toa do") } else { check(false, "place") }
+    if case .success(let q) = with(200, Data("{\"display\":\"x\",\"lat\":10.759222947000069,\"lng\":106.67590269100003}".utf8), { await VietMap.place(hit, access: .key("K1")) }) { check(abs(q.lat - 10.7592229) < 1e-6 && q.name == "197 Trần Phú", "toa do") } else { check(false, "place") }
     check(urls[1].contains("refid=auto%3AAB%2B%2F%3Dc&"), urls[1])
-    _ = with(200, ok) { await VietMap.route(from: (21, 105.8), heading: -10, to: (21.02, 105.82), destination: "", key: "K1", timeout: 5) }
+    _ = with(200, ok) { await VietMap.route(from: (21, 105.8), heading: -10, to: (21.02, 105.82), destination: "", access: .key("K1"), timeout: 5) }
     check(urls[2].contains("route/v4?point=21.000000,105.800000&point=21.020000,105.820000&vehicle=motorcycle") && urls[2].contains("heading=350"), urls[2])
     for (code, want) in [(0, VietMap.Failure.offline), (401, .badKey), (423, .quota), (429, .busy), (500, .server(500))] {
-        if case .failure(let x) = with(code, Data("Your request is limited".utf8), { await VietMap.search("abc", near: nil, key: "K1") }) { check(x == want, "HTTP \(code)") } else { check(false, "HTTP \(code)") }
+        if case .failure(let x) = with(code, Data("Your request is limited".utf8), { await VietMap.search("abc", near: nil, access: .key("K1")) }) { check(x == want, "HTTP \(code)") } else { check(false, "HTTP \(code)") }
+    }
+}
+
+// ---------------------------------------------------------------- ban do VIETMAP (muc 15, lop road / water / landuse) va doi nguon
+do {
+    func vi(_ v: Int) -> [UInt8] { var u = UInt64(v), o: [UInt8] = []; while u > 127 { o.append(UInt8(u & 127) | 128); u >>= 7 }; o.append(UInt8(u)); return o }
+    func blk(_ n: Int, _ b: [UInt8]) -> [UInt8] { vi(n << 3 | 2) + vi(b.count) + b }
+    func z(_ v: Int) -> Int { v < 0 ? -2 * v - 1 : 2 * v }
+    func geom(_ p: [(Int, Int)], _ ring: Bool) -> [UInt8] {
+        var o = vi(1 << 3 | 1) + vi(z(p[0].0)) + vi(z(p[0].1)) + vi((p.count - 1) << 3 | 2)
+        for i in 1..<p.count { o += vi(z(p[i].0 - p[i - 1].0)) + vi(z(p[i].1 - p[i - 1].1)) }
+        return o + (ring ? vi(1 << 3 | 7) : [])
+    }
+    typealias F = (cls: String, num: [(String, Int)], type: Int, pts: [(Int, Int)])
+    func layer(_ name: String, _ fs: [F]) -> [UInt8] {
+        var keys = ["class"], vals: [[UInt8]] = [], body: [UInt8] = []
+        for f in fs {
+            var tags: [UInt8] = []
+            vals.append(blk(1, Array(f.cls.utf8))); tags += vi(0) + vi(vals.count - 1)
+            for (k, v) in f.num { if !keys.contains(k) { keys.append(k) }; vals.append(vi(4 << 3) + vi(v)); tags += vi(keys.firstIndex(of: k)!) + vi(vals.count - 1) }
+            body += blk(2, blk(2, tags) + vi(3 << 3) + vi(f.type) + blk(4, geom(f.pts, f.type == 3)))
+        }
+        return blk(3, blk(1, Array(name.utf8)) + body + keys.flatMap { blk(3, Array($0.utf8)) } + vals.flatMap { blk(4, $0) } + vi(5 << 3) + vi(4096))
+    }
+    let sq = [(100, 100), (1100, 100), (1100, 1100), (100, 1100)], ln = [(0, 2000), (4096, 2000)]
+    let pbf = Data(layer("road", [("trunk", [], 2, ln), ("trunk", [("ramp", 1)], 2, ln), ("tertiary", [("brunnel", 1)], 2, ln), ("minor", [], 2, ln), ("path", [], 2, ln), ("minor", [("brunnel", 9)], 2, ln), ("ferry", [], 2, ln), ("minor_construction", [], 2, ln)])
+        + layer("poi", [("cafe", [], 2, ln)]) + layer("water", [("", [("type", 1)], 3, sq)]) + layer("landuse", [("park", [], 3, sq), ("residential", [], 3, sq)]))
+    let t15 = TileID.containing(lat: 21.0285, lon: 105.8522, z: 15), slim = MVT.strip(pbf, .vietmap), a = MVT.decode(slim, tile: t15, .vietmap)
+    check(a.map { $0.cls } == [4, 3, 2, 1, 0, 8, 9], "loai net \(a.map { $0.cls })"); check(slim.count < pbf.count, "bo lop poi")
+    let p0 = t15.lonLat(0, 0), p1 = t15.lonLat(1, 1); check(p0.0 <= 105.8522 && p1.0 > 105.8522 && p0.1 >= 21.0285 && p1.1 < 21.0285 && abs((p1.0 - p0.0) - 360.0 / 32768) < 1e-9, "o muc 15")
+    check(MVT.decode(pbf, tile: TileID(x: 1, y: 1)).count == 1, "luoc do cu chi lay lop water")
+
+    // Kho ban do: nguon VIETMAP co khoa; roi may chu tu choi khoa -> tu quay ve OpenFreeMap, khong lo khoa trong nhat ky
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vmtest\(getpid())"); try? FileManager.default.removeItem(at: dir)
+    var asked: [String] = [], deny = false, logs: [String] = []; let lk = NSLock()
+    let src = MapTileStore.Source(id: "vm1", name: "VIETMAP", folder: "vm15", zoom: 15, schema: .vietmap, index: "https://m/style.json?apikey=BIMAT", suffix: "?apikey=BIMAT", days: 7, isPrivate: true)
+    let st = MapTileStore(directory: dir.appendingPathComponent("ofm14"), fetch: { u, done in
+        lk.lock(); asked.append(u); let no = deny; lk.unlock()
+        if u.contains("style.json") { done(200, Data("{\"sources\":{\"openmaptiles\":{\"type\":\"vector\",\"tiles\":[\"https://m/t/{z}/{x}/{y}.pbf\"]}}}".utf8)) }
+        else if u == MapTileStore.tileJSON { done(200, Data("{\"tiles\":[\"https://o/{z}/{x}/{y}.pbf\"]}".utf8)) }
+        else if u.hasPrefix("https://m/") && no { done(403, nil) } else { done(200, pbf) }
+    })
+    st.onLog = { logs.append($0) }
+    let fr = EnuFrame(lat: 21.0285, lon: 105.8522)
+    func spin(_ s: Double, _ ok: () -> Bool) { let e = Date().addingTimeInterval(s); while Date() < e && !ok() { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) } }
+    func ready(_ c: CellID) -> Bool { if case .pending = st.cell(c) { return false }; return true }
+    st.use(src); st.begin(frame: fr); st.want([CellID(x: 0, y: 0)]); spin(4) { ready(CellID(x: 0, y: 0)) }
+    check(ready(CellID(x: 0, y: 0)), "co o tu VIETMAP"); lk.lock(); check(asked.contains { $0.hasPrefix("https://m/t/15/") && $0.hasSuffix(".pbf?apikey=BIMAT") }, "dia chi o \(asked)"); deny = true; lk.unlock()
+    st.want([CellID(x: 20, y: 0)]); spin(4) { ready(CellID(x: 20, y: 0)) }
+    lk.lock(); check(asked.contains { $0.hasPrefix("https://o/14/") }, "quay ve OpenFreeMap"); let n = asked.count; lk.unlock(); check(ready(CellID(x: 20, y: 0)), "van co ban do")
+    st.use(src); st.want([CellID(x: 40, y: 0)]); spin(4) { ready(CellID(x: 40, y: 0)) }; lk.lock(); check(!asked[n...].contains { $0.hasPrefix("https://m/") }, "khong hoi lai nguon da tu choi"); lk.unlock()
+    check(!logs.contains { $0.contains("BIMAT") } && !logs.isEmpty, "nhat ky khong co khoa \(logs)")
+    check(!(UserDefaults.standard.string(forKey: "ofm.template") ?? "").contains("BIMAT"), "khong luu khoa xuong may"); try? FileManager.default.removeItem(at: dir)
+
+    // May chu chung
+    let sv = VietMap.Access.server(base: "https://s.vn", token: "TK"), rq = VietMap.request("route/v4", [("point", "21,105")], sv, timeout: 5)!
+    check(rq.url!.absoluteString == "https://s.vn/v1/route?point=21,105" && rq.value(forHTTPHeaderField: "Authorization") == "Bearer TK", rq.url!.absoluteString)
+    check(VietMap.tidyCode(" ttsd 7k2m-9qxf4hrt ") == "TTSD-7K2M-9QXF-4HRT", "ma")
+    for (code, want) in [(401, VietMap.Failure.inactive), (402, .usedUp), (423, .quota)] {
+        VietMap.testFetch = { _ in (code, Data()) }; var out: Result<[VietMap.Hit], VietMap.Failure>!; syncWait { out = await VietMap.search("abc", near: nil, access: sv) }; VietMap.testFetch = nil
+        if case .failure(let x) = out! { check(x == want, "may chu \(code)") } else { check(false, "may chu \(code)") }
     }
 }
 

@@ -208,9 +208,8 @@ struct ContentView: View {
         searching = true
         defer { searching = false }
         var warn = ""
-        let key = VietMapKey.value
-        if !key.isEmpty {
-            switch await VietMap.search(q, near: here, key: key) {
+        if let access = VietMapKey.access {
+            switch await VietMap.search(q, near: here, access: access) {
             case .success(let hits):
                 if chosen { return }
                 if !hits.isEmpty { results = hits.map { .vietmap($0) }; nav.message = ""; return }
@@ -234,15 +233,16 @@ struct ContentView: View {
     private var here: (lat: Double, lon: Double)? { loc.location.map { ($0.coordinate.latitude, $0.coordinate.longitude) } }
 
     /// Goi y ngay khi dang go: doi ngung tay 0,45 giay va du 3 chu moi hoi (moi lan hoi tinh mot luot cua VIETMAP).
+    /// Qua may chu chung thi khong goi y: chi tim khi bam Tim, do ton luot.
     private func suggest(_ text: String) {
         typing?.cancel()
-        let q = text.trimmingCharacters(in: .whitespaces), key = VietMapKey.value
-        guard focused, q.count >= 3, !key.isEmpty, !nav.isNavigating else { return }
+        let q = text.trimmingCharacters(in: .whitespaces)
+        guard focused, q.count >= 3, let access = VietMapKey.access, !access.isServer, !nav.isNavigating else { return }
         chosen = false
         typing = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 450_000_000)
             if Task.isCancelled { return }
-            let r = await VietMap.search(q, near: here, key: key)
+            let r = await VietMap.search(q, near: here, access: access)
             if Task.isCancelled || chosen { return }
             if case .success(let hits) = r, !hits.isEmpty { results = hits.map { .vietmap($0) } }
         }
@@ -256,7 +256,8 @@ struct ContentView: View {
         case .vietmap(let h):
             searching = true
             defer { searching = false }
-            switch await VietMap.place(h, key: VietMapKey.value) {
+            guard let access = VietMapKey.access else { return nil }
+            switch await VietMap.place(h, access: access) {
             case .success(let p):
                 let m = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: p.lat, longitude: p.lon)))
                 m.name = p.name

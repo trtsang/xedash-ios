@@ -202,6 +202,7 @@ final class Navigator: ObservableObject {
         guard useV3, let p = plan, let f = v3.frame else { return }
         if tilesFrame != f {
             tilesFrame = f
+            tiles.use(VietMapKey.tileSource)
             tiles.begin(frame: f)
         }
         tiles.prefetch(lat: p.input.lat, lon: p.input.lon)
@@ -263,16 +264,15 @@ final class Navigator: ObservableObject {
     private func bikePlan(from s: CLLocationCoordinate2D, heading: Double?, to dest: MKMapItem, avoidToll: Bool, timeout: Double) async -> (plan: RoutePlan?, note: String, retry: Bool) {
         let c = dest.placemark.coordinate, log = AppLog.shared
         var vmNote = ""
-        let key = VietMapKey.value
-        if !key.isEmpty {
+        if let access = VietMapKey.access {
             switch await VietMap.route(from: (s.latitude, s.longitude), heading: heading, to: (c.latitude, c.longitude), destination: dest.name ?? "Đích",
-                                       key: key, timeout: timeout > 7 ? 6 : 3) {
+                                       access: access, timeout: timeout > 7 ? 6 : 3) {
             case .success(let i):
                 log.add("TUYEN", "VIETMAP trả về đường cho xe máy \(safeInt(i.totalM)) m")
                 return (RoutePlan(input: i, note: "VIETMAP, đường cho xe máy", source: .vietmap), "", false)
             case .failure(let f):
                 log.add("TUYEN", "VIETMAP: \(f.text)")
-                if f == .badKey || f == .quota { vmNote = L(f.text) + " " + L("Đang dùng đường của OpenStreetMap.") }   // viec nguoi dung phai tu sua: bao len man hinh
+                if [.badKey, .quota, .inactive, .usedUp].contains(f) { vmNote = L(f.text) + " " + L("Đang dùng đường của OpenStreetMap.") }   // viec nguoi dung phai tu sua: bao len man hinh
             }
         }
         let r = await Valhalla.bikeRoute(from: (s.latitude, s.longitude), heading: heading, to: (c.latitude, c.longitude), destination: dest.name ?? "Đích",
@@ -387,7 +387,7 @@ final class Navigator: ObservableObject {
         bikeTryAt = Navigator.clock()
         if g == nil { bikeTries = 0 }
         adopt(newPlan, name: name, note: note)
-        if !isNavigating, useV3 { tiles.prefetch(lat: newPlan.input.lat, lon: newPlan.input.lon) }      // tai truoc ban do doc tuyen, luc con mang tot
+        if !isNavigating, useV3 { tiles.use(VietMapKey.tileSource); tiles.prefetch(lat: newPlan.input.lat, lon: newPlan.input.lon) }      // tai truoc ban do doc tuyen, luc con mang tot
         if legacyLink() { sideStore.ensureLoaded(near: start) }   // tai truoc duong nhanh / ho nuoc quanh diem xuat phat
     }
 
@@ -556,6 +556,7 @@ final class Navigator: ObservableObject {
                 // tai truoc ban do quanh cho dang dung ngay khi mo man hinh ban do
                 if warmed.map({ Geo.distance($0, loc.coordinate) > 800 }) ?? true {
                     warmed = loc.coordinate
+                    tiles.use(VietMapKey.tileSource)
                     tiles.prefetch(lat: [loc.coordinate.latitude], lon: [loc.coordinate.longitude])
                 }
             } else if legacyLink() {

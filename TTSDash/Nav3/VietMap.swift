@@ -10,6 +10,13 @@ enum VietMap {
     /// Chi dung khi kiem tra tren may tinh: nhan dia chi, tra (ma HTTP, du lieu). Ma 0 = mat mang.
     static var testFetch: ((URL) -> (Int, Data?))?
 
+    /// Cach goi: khoa rieng cua nguoi dung, hoac may chu TTS Dash giu khoa chung (moi thiet bi mot the phien).
+    enum Access: Equatable {
+        case key(String)
+        case server(base: String, token: String)
+        var isServer: Bool { if case .server = self { return true }; return false }
+    }
+
     struct Hit: Equatable {
         var ref: String
         var name: String
@@ -21,12 +28,14 @@ enum VietMap {
         var lat: Double, lon: Double
     }
     enum Failure: Error, Equatable {
-        case offline, badKey, quota, busy, noPath, server(Int), unreadable
+        case offline, badKey, inactive, usedUp, quota, busy, noPath, server(Int), unreadable
         /// Khoa: chu tieng Viet, giao dien tu dich
         var text: String {
             switch self {
             case .offline: return "Không kết nối được VIETMAP."
             case .badKey: return "VIETMAP báo khóa sai."
+            case .inactive: return "Mã kích hoạt không đúng, đã hết hạn hoặc đã bị khóa."
+            case .usedUp: return "Thiết bị đã dùng hết lượt tìm đường của hôm nay."
             case .quota: return "VIETMAP báo hết lượt, hoặc khóa chưa được bật dịch vụ này (phải dùng Services key, không phải Tilemap key)."
             case .busy: return "VIETMAP đang bận, thử lại sau."
             case .noPath: return "VIETMAP không tìm được đường cho xe máy."
@@ -37,18 +46,26 @@ enum VietMap {
 
     // MARK: Goi may chu
 
-    static func url(_ path: String, _ items: [(String, String)], key: String) -> URL? {
+    static func request(_ path: String, _ items: [(String, String)], _ access: Access, timeout: Double) -> URLRequest? {
         // URLComponents de nguyen dau "+" -> may chu hieu la dau cach: tu ma hoa het
         func esc(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: asciiOk) ?? "" }
-        return URL(string: base + path + "?" + (items + [("apikey", key)]).map { "\($0.0)=\(esc($0.1))" }.joined(separator: "&"))
+        func join(_ a: [(String, String)]) -> String { a.map { "\($0.0)=\(esc($0.1))" }.joined(separator: "&") }
+        switch access {
+        case .key(let k):
+            return URL(string: base + path + "?" + join(items + [("apikey", k)])).map { URLRequest(url: $0, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout) }
+        case .server(let b, let token):
+            guard let u = URL(string: b + "/v1/" + path.replacingOccurrences(of: "/v4", with: "") + "?" + join(items)) else { return nil }
+            var r = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+            r.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            return r
+        }
     }
     private static let asciiOk = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~,")
 
-    private static func get(_ u: URL?, timeout: Double) async -> Result<Data, Failure> {
-        guard let u = u else { return .failure(.unreadable) }
+    private static func get(_ path: String, _ items: [(String, String)], _ access: Access, timeout: Double) async -> Result<Data, Failure> {
+        guard let r = request(path, items, access, timeout: timeout), let u = r.url else { return .failure(.unreadable) }
         let (code, d): (Int, Data?)
         if let t = testFetch { (code, d) = t(u) } else {
-            let r = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
             (code, d) = await withCheckedContinuation { (c: CheckedContinuation<(Int, Data?), Never>) in
                 session.dataTask(with: r) { d, resp, _ in c.resume(returning: ((resp as? HTTPURLResponse)?.statusCode ?? 0, d)) }.resume()
             }
@@ -56,7 +73,8 @@ enum VietMap {
         switch code {
         case 200: return d.map { .success($0) } ?? .failure(.unreadable)
         case 0: return .failure(.offline)
-        case 401, 403: return .failure(.badKey)
+        case 401, 403: return .failure(access.isServer ? .inactive : .badKey)
+        case 402: return .failure(.usedUp)
         case 423: return .failure(.quota)
         case 429: return .failure(.busy)
         default: return .failure(.server(code))
@@ -69,12 +87,40 @@ enum VietMap {
         return URLSession(configuration: c)
     }()
 
+    // MARK: Kich hoat
+
+    struct Activation: Equatable { var token: String; var until: String }
+    /// Doi ma kich hoat (in tren the trong hop) lay the phien cua may nay.
+    static func activate(base b: String, code: String, device: String) async -> Result<Activation, Failure> {
+        guard let u = URL(string: b + "/v1/activate") else { return .failure(.unreadable) }
+        var r = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+        r.httpMethod = "POST"
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try? JSONSerialization.data(withJSONObject: ["code": code, "device": device])
+        let (c, d): (Int, Data?)
+        if let t = testFetch { (c, d) = t(u) } else {
+            (c, d) = await withCheckedContinuation { (k: CheckedContinuation<(Int, Data?), Never>) in
+                session.dataTask(with: r) { d, resp, _ in k.resume(returning: ((resp as? HTTPURLResponse)?.statusCode ?? 0, d)) }.resume()
+            }
+        }
+        if c == 0 { return .failure(.offline) }
+        if c == 429 { return .failure(.busy) }
+        if (400...499).contains(c) { return .failure(.inactive) }
+        guard c == 200, let o = d.flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any], let t = o["token"] as? String, !t.isEmpty else { return .failure(c == 200 ? .unreadable : .server(c)) }
+        return .success(Activation(token: t, until: o["until"] as? String ?? ""))
+    }
+    /// "ttsd 7k2m-9qxf 4hrt" -> "TTSD-7K2M-9QXF-4HRT"
+    static func tidyCode(_ s: String) -> String {
+        let a = s.uppercased().unicodeScalars.filter { $0.isASCII && CharacterSet.alphanumerics.contains($0) }.map(Character.init)
+        return stride(from: 0, to: a.count, by: 4).map { String(a[$0..<min(a.count, $0 + 4)]) }.joined(separator: "-")
+    }
+
     // MARK: Tim dia diem
 
-    static func search(_ text: String, near: (lat: Double, lon: Double)?, key: String, timeout: Double = 6) async -> Result<[Hit], Failure> {
+    static func search(_ text: String, near: (lat: Double, lon: Double)?, access: Access, timeout: Double = 6) async -> Result<[Hit], Failure> {
         var q = [("text", text), ("display_type", "1")]
         if let n = near { q.append(("focus", coord(n))) }
-        switch await get(url("autocomplete/v4", q, key: key), timeout: timeout) {
+        switch await get("autocomplete/v4", q, access, timeout: timeout) {
         case .failure(let f): return .failure(f)
         case .success(let d):
             guard let a = (try? JSONSerialization.jsonObject(with: d)) as? [[String: Any]] else { return .failure(.unreadable) }
@@ -86,8 +132,8 @@ enum VietMap {
         }
     }
 
-    static func place(_ h: Hit, key: String, timeout: Double = 8) async -> Result<Place, Failure> {
-        switch await get(url("place/v4", [("refid", h.ref)], key: key), timeout: timeout) {
+    static func place(_ h: Hit, access: Access, timeout: Double = 8) async -> Result<Place, Failure> {
+        switch await get("place/v4", [("refid", h.ref)], access, timeout: timeout) {
         case .failure(let f): return .failure(f)
         case .success(let d):
             guard let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any], let la = (o["lat"] as? NSNumber)?.doubleValue,
@@ -99,10 +145,10 @@ enum VietMap {
     // MARK: Duong cho xe may
 
     static func route(from a: (lat: Double, lon: Double), heading: Double?, to b: (lat: Double, lon: Double), destination: String,
-                      key: String, timeout: Double) async -> Result<Nav3RouteInput, Failure> {
+                      access: Access, timeout: Double) async -> Result<Nav3RouteInput, Failure> {
         var q = [("point", coord(a)), ("point", coord(b)), ("vehicle", "motorcycle"), ("points_encoded", "true")]
         if let h = heading, h.isFinite { q.append(("heading", String((Int(h.rounded()) % 360 + 360) % 360))) }
-        switch await get(url("route/v4", q, key: key), timeout: timeout) {
+        switch await get("route/v4", q, access, timeout: timeout) {
         case .failure(let f): return .failure(f)
         case .success(let d): return read(d, destination: destination)
         }

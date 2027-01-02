@@ -13,31 +13,69 @@ struct SettingsView: View {
     @State private var newName = ""
     @State private var newPassword = ""
     @State private var vmKey = ""
-    @State private var vmSaved = !VietMapKey.value.isEmpty
+    @State private var vmTile = ""
+    @State private var vmCode = ""
+    @State private var vmServer = VietMapKey.server
+    @State private var vmTick = 0                       // doi khoa trong Keychain: ve lai muc VIETMAP
     @State private var vmStatus = ""
     @State private var vmBusy = false
 
     private var connected: Bool { ble.link == .ready }
 
-    /// Luu khoa roi hoi thu ca hai dich vu: tim dia diem va tinh duong (Ho Guom -> Van Mieu).
+    /// Luu khoa roi hoi thu: tim dia diem, tinh duong (Ho Guom -> Van Mieu), ban do.
     @MainActor
     private func saveKey() async {
-        let typed = vmKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !typed.isEmpty {
-            guard VietMapKey.save(typed) else { vmStatus = L("Không lưu được khóa vào máy."); return }
-            vmKey = ""
-            vmSaved = true
+        for (slot, typed) in [(VietMapKey.Slot.services, vmKey), (.tiles, vmTile)] where !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard VietMapKey.save(slot, typed) else { vmStatus = L("Không lưu được khóa vào máy."); return }
         }
+        vmKey = ""
+        vmTile = ""
+        await check()
+    }
+    /// Doi ma kich hoat lay the phien roi hoi thu.
+    @MainActor
+    private func activate() async {
         vmBusy = true
-        defer { vmBusy = false }
         vmStatus = L("Đang kiểm tra...")
-        let key = VietMapKey.value
-        if case .failure(let f) = await VietMap.search("Hồ Gươm", near: (21.0285, 105.8522), key: key) { vmStatus = L("Tìm địa điểm:") + " " + L(f.text); return }
-        switch await VietMap.route(from: (21.0285, 105.8522), heading: nil, to: (21.0277, 105.8355), destination: "", key: key, timeout: 10) {
-        case .success(let r): vmStatus = Lf("Khóa dùng được. Đường thử: %@ km.", String(format: "%.1f", r.totalM / 1000))
-        case .failure(let f): vmStatus = L("Tính đường:") + " " + L(f.text)
+        if VietMapKey.builtInServer.isEmpty, !vmServer.trimmingCharacters(in: .whitespaces).isEmpty {
+            var u = vmServer.trimmingCharacters(in: .whitespaces)
+            if !u.hasPrefix("https://") { u = "https://" + u.replacingOccurrences(of: "http://", with: "") }
+            while u.hasSuffix("/") { u.removeLast() }
+            VietMapKey.save(.server, u)
+            vmServer = u
+        }
+        let r = await VietMap.activate(base: VietMapKey.server, code: VietMap.tidyCode(vmCode), device: VietMapKey.device)
+        vmBusy = false
+        switch r {
+        case .success(let a):
+            guard VietMapKey.save(.token, a.token) else { vmStatus = L("Không lưu được khóa vào máy."); return }
+            VietMapKey.save(.until, a.until)
+            vmCode = ""
+            await check()
+        case .failure(let f): vmStatus = L(f.text)
         }
     }
+    @MainActor
+    private func check() async {
+        vmTick += 1
+        vmBusy = true
+        defer { vmBusy = false; vmTick += 1 }
+        vmStatus = L("Đang kiểm tra...")
+        var said: [String] = []
+        if let access = VietMapKey.access {
+            if case .failure(let f) = await VietMap.search("Hồ Gươm", near: (21.0285, 105.8522), access: access) { vmStatus = L("Tìm địa điểm:") + " " + L(f.text); return }
+            switch await VietMap.route(from: (21.0285, 105.8522), heading: nil, to: (21.0277, 105.8355), destination: "", access: access, timeout: 10) {
+            case .success(let r): said.append(Lf("Tìm đường dùng được (đường thử %@ km).", String(format: "%.1f", r.totalM / 1000)))
+            case .failure(let f): vmStatus = L("Tính đường:") + " " + L(f.text); return
+            }
+        }
+        if VietMapKey.tileSource.id != MapTileStore.Source.openFreeMap.id {
+            let c = await MapTileStore.probe(VietMapKey.tileSource)
+            said.append(c > 0 ? Lf("Bản đồ dùng được (%lld nét).", c) : Lf("Bản đồ chưa dùng được (mã %lld), board dùng bản đồ cũ.", -c))
+        }
+        vmStatus = said.joined(separator: "\n")
+    }
+    private func forget(_ slots: [VietMapKey.Slot]) { slots.forEach { VietMapKey.save($0, "") }; vmStatus = ""; vmTick += 1 }
 
     var body: some View {
         Form {
@@ -120,19 +158,41 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    SecureField(vmSaved ? L("Đã lưu khóa. Dán khóa mới để thay") : L("Dán Services key của VIETMAP"), text: $vmKey)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Button("Lưu và kiểm tra khóa") { Task { await saveKey() } }
-                        .disabled(vmBusy || (vmKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !vmSaved))
-                    if vmSaved {
-                        Button("Xóa khóa", role: .destructive) { VietMapKey.save(""); vmSaved = false; vmKey = ""; vmStatus = "" }
+                    let _ = vmTick
+                    if !VietMapKey.get(.token).isEmpty {
+                        HStack {
+                            Text("Đã kích hoạt")
+                            Spacer()
+                            Text(VietMapKey.get(.until).isEmpty ? "✓" : Lf("đến %@", VietMapKey.get(.until))).foregroundStyle(.secondary)
+                        }
+                        Button("Kiểm tra lại") { Task { await check() } }.disabled(vmBusy)
+                        Button("Gỡ kích hoạt khỏi máy này", role: .destructive) { forget([.token, .until]) }
+                    } else {
+                        if VietMapKey.builtInServer.isEmpty {
+                            TextField("Địa chỉ máy chủ TTS Dash", text: $vmServer)
+                                .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        }
+                        TextField("Mã kích hoạt (TTSD-XXXX-XXXX-XXXX)", text: $vmCode)
+                            .textInputAutocapitalization(.characters).autocorrectionDisabled()
+                        Button("Kích hoạt") { Task { await activate() } }
+                            .disabled(vmBusy || vmCode.count < 12 || (VietMapKey.builtInServer.isEmpty && vmServer.isEmpty))
+                        DisclosureGroup("Dùng khóa VIETMAP riêng") {
+                            SecureField(VietMapKey.get(.services).isEmpty ? L("Dán Services key (tìm đường)") : L("Đã lưu Services key. Dán khóa mới để thay"), text: $vmKey)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            SecureField(VietMapKey.get(.tiles).isEmpty ? L("Dán Tilemap key (bản đồ)") : L("Đã lưu Tilemap key. Dán khóa mới để thay"), text: $vmTile)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            Button("Lưu và kiểm tra khóa") { Task { await saveKey() } }
+                                .disabled(vmBusy || (vmKey.isEmpty && vmTile.isEmpty && VietMapKey.get(.services).isEmpty && VietMapKey.get(.tiles).isEmpty))
+                            if !VietMapKey.get(.services).isEmpty || !VietMapKey.get(.tiles).isEmpty {
+                                Button("Xóa khóa", role: .destructive) { forget([.services, .tiles]) }
+                            }
+                        }
                     }
                     if !vmStatus.isEmpty { Text(vmStatus).font(.footnote).foregroundStyle(.secondary) }
                 } header: {
                     Text("Bản đồ VIETMAP")
                 } footer: {
-                    Text("Có khóa thì app tìm địa điểm và tính đường xe máy bằng VIETMAP (gửi vị trí xe, chữ bạn gõ và điểm đến). Đường chỉ dùng VIETMAP khi đang bật \"Tránh đường cấm xe máy\". VIETMAP lỗi hoặc hết lượt thì app tự dùng lại OpenStreetMap và Apple Maps. Khóa chỉ lưu trong máy này. Đăng ký miễn phí tại maps.vietmap.vn.")
+                    Text("Kích hoạt xong thì app tìm địa điểm, tính đường xe máy và vẽ bản đồ trên board bằng VIETMAP (gửi vị trí xe, chữ bạn gõ và điểm đến). Đường chỉ dùng VIETMAP khi đang bật \"Tránh đường cấm xe máy\". VIETMAP lỗi hoặc hết lượt thì app tự dùng lại OpenStreetMap và Apple Maps.")
                 }
 
                 Section("Giao diện") {
@@ -186,7 +246,7 @@ struct SettingsView: View {
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Bản đồ trên màn hình board")
-                        Text(verbatim: MapTileStore.attribution).font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: VietMapKey.tileSource.name == "VIETMAP" ? "© VIETMAP" : MapTileStore.attribution).font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
